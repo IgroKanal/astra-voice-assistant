@@ -1215,6 +1215,11 @@ class FileWorkspaceGrant:
     def operations(self) -> frozenset[str]:
         return self._operations
 
+    @property
+    def seconds_remaining(self) -> int:
+        with self._lock:
+            return 0 if self._revoked else max(0, math.ceil(self._expires_at - time.monotonic()))
+
     @classmethod
     def from_selection(
         cls,
@@ -1382,7 +1387,9 @@ class FileWorkspaceGroup:
 
     def preview_image(self, relative: str) -> ImagePreview:
         _alias, grant, inner = self._route_for_operation(relative, "read")
-        return grant.workspace.preview_image(inner)
+        preview = grant.workspace.preview_image(inner)
+        grant.require("read")
+        return preview
 
     @staticmethod
     def _virtual_path(alias: str, relative: str) -> str:

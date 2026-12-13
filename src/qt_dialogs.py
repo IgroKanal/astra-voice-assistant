@@ -19,6 +19,7 @@ from src.action_audit import default_audit
 from src.command_catalog import search_command_examples
 from src.desktop_settings import AIProfile, AVATAR_PROFILES, DEFAULT_AVATAR_ID, DesktopSettings
 from src.file_rag import FileQuestionSession
+from src.file_group_transactions import FileWorkspaceGroupTransactions
 from src.file_transactions import FileTransactions
 from src.plan_interpreter import PlanInterpreter
 from src.qt_theme import ACCENT, MUTED
@@ -419,15 +420,37 @@ class FileOperationsDialog(QDialog):
         self.resize(980, 760)
         layout = QVBoxLayout(self)
         layout.addWidget(_label("Файловые операции", "title"))
-        layout.addWidget(_label(str(workspace.root), "muted"))
+        self.group = isinstance(self.transactions, FileWorkspaceGroupTransactions)
+        if self.group:
+            layout.addWidget(_label("Указывай пути с именем папки, например: Папка 1/Смета.txt", "muted"))
+            self.write_switches = []
+            for alias in workspace.root_aliases:
+                row = QHBoxLayout()
+                row.addWidget(_label(alias, "muted"))
+                for title, setter in (("Запись", self.transactions.grant_write), ("Корзина", self.transactions.grant_trash)):
+                    check = QCheckBox(title)
+                    check.toggled.connect(
+                        lambda enabled, key=alias, operation=setter, widget=check:
+                        self._set_group_grant(key, operation, widget, enabled)
+                    )
+                    self.write_switches.append(check)
+                    row.addWidget(check)
+                row.addStretch()
+                layout.addLayout(row)
+        else:
+            layout.addWidget(_label(str(workspace.root), "muted"))
         self.write_grant = QCheckBox("Разрешаю создание, копирование, перемещение и замену только в этой папке")
         self.trash_grant = QCheckBox("Отдельно разрешаю отправлять один выбранный файл в Корзину Windows")
-        self.write_grant.setChecked(self.transactions.writable)
-        self.trash_grant.setChecked(self.transactions.trash_enabled)
-        layout.addWidget(self.write_grant)
-        layout.addWidget(self.trash_grant)
-        self.write_grant.toggled.connect(self.transactions.grant_write)
-        self.trash_grant.toggled.connect(self.transactions.grant_trash)
+        if not self.group:
+            self.write_grant.setChecked(self.transactions.writable)
+            self.trash_grant.setChecked(self.transactions.trash_enabled)
+            layout.addWidget(self.write_grant)
+            layout.addWidget(self.trash_grant)
+            self.write_grant.toggled.connect(self.transactions.grant_write)
+            self.trash_grant.toggled.connect(self.transactions.grant_trash)
+        else:
+            self.write_grant.hide()
+            self.trash_grant.hide()
         form = QFormLayout()
         self.source = QLineEdit()
         self.destination = QLineEdit()
@@ -457,10 +480,27 @@ class FileOperationsDialog(QDialog):
         self.operation_finished.connect(self._finished)
         self.refresh_history()
 
+    def _set_group_grant(self, alias, setter, check, enabled):
+        from src.action_audit import record_action
+
+        try:
+            setter(alias, enabled)
+        except ValueError as exc:
+            check.blockSignals(True)
+            check.setChecked(False)
+            check.blockSignals(False)
+            self.status.setText(str(exc))
+            return
+        record_action("files.grant" if enabled else "files.revoke", "succeeded")
+        self.refresh_history()
+
     def refresh_history(self):
         self.history.clear()
         try:
             for record in self.transactions.history():
+                alias = record.get("root_alias")
+                if alias is not None:
+                    record = {**record, "id": f"{alias}:{record['id']}", "destination": f"{alias}/{record['destination']}"}
                 item = QListWidgetItem(f"{record['status']} · {record['operation']} → {record['destination']}")
                 item.setData(Qt.UserRole, record)
                 self.history.addItem(item)
@@ -548,10 +588,14 @@ class FileOperationsDialog(QDialog):
             self.status.setText("Дождись окончания текущей операции перед закрытием")
             event.ignore()
             return
-        self.write_grant.setChecked(False)
-        self.trash_grant.setChecked(False)
-        self.transactions.grant_write(False)
-        self.transactions.grant_trash(False)
+        if self.group:
+            for check in self.write_switches:
+                check.setChecked(False)
+        else:
+            self.write_grant.setChecked(False)
+            self.trash_grant.setChecked(False)
+            self.transactions.grant_write(False)
+            self.transactions.grant_trash(False)
         event.accept()
 
     def reject(self):

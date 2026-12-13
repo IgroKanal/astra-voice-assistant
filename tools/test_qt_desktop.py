@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 import astra_desktop_qt as qt
 from src.desktop_file_search import make_search_request
 from src.desktop_settings import AIProfile, AVATAR_PROFILES
-from src.file_workspace import FileWorkspace
+from src.file_workspace import FileWorkspace, WorkspaceDenied
 from src.qt_dialogs import (
     ActionAuditDialog, CommandCatalogDialog, FileOperationsDialog,
     FilePlanDialog, FileQuestionDialog, OnboardingDialog,
@@ -290,6 +290,57 @@ class QtDesktopTests(unittest.TestCase):
         result, expected_process = bridge.replies[0]
         self.assertEqual(result["status"], "no_workspace")
         self.assertIsNone(expected_process)
+
+    def test_two_folder_grants_and_selected_revocation(self):
+        first = Path(self.temp.name) / "first"
+        second = Path(self.temp.name) / "second"
+        for root in (first, second):
+            root.mkdir()
+            (root / "note.txt").write_text(root.name, encoding="utf-8")
+        with patch.object(qt.QFileDialog, "getExistingDirectory", side_effect=[str(first), str(second)]), patch.object(
+            qt.QMessageBox, "question", return_value=qt.QMessageBox.Yes
+        ):
+            self.window.choose_workspace()
+            old_transactions = self.window.transactions
+            self.window.choose_workspace()
+        group = self.window.workspace
+        first_alias, second_alias = group.root_aliases
+        self.assertEqual(group.read_text(f"{first_alias}/note.txt"), "first")
+        self.assertEqual(group.read_text(f"{second_alias}/note.txt"), "second")
+        with self.assertRaises(WorkspaceDenied):
+            old_transactions.grant_write(first_alias, True)
+        self.window.file_roots.setCurrentRow(0)
+        self.window.revoke_selected_root()
+        with self.assertRaises(WorkspaceDenied):
+            group.read_text(f"{first_alias}/note.txt")
+        self.assertEqual(self.window.workspace.read_text(f"{second_alias}/note.txt"), "second")
+
+    def test_web_host_is_clickable_only_for_registered_source(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        with patch.dict(os.environ, {"ASTRA_UI_LANGUAGE": "en"}):
+            self.window.bridge.emit("web_sources", [
+                {"index": 1, "url": "https://example.org/report", "title": "<Report>"},
+            ])
+            self.window._poll()
+        self.assertIn("Web sources", self.window.chat.toPlainText())
+        self.assertIn("<Report>", self.window.chat.toPlainText())
+        with patch.object(QDesktopServices, "openUrl") as open_link:
+            self.window.open_web_source(QUrl("https://example.org/other"))
+            self.window.open_web_source(QUrl("https://example.org/report"))
+        open_link.assert_called_once_with(QUrl("https://example.org/report"))
+
+    def test_web_permission_requires_consent_and_can_be_revoked(self):
+        with patch.object(qt.QMessageBox, "question", return_value=qt.QMessageBox.No):
+            self.window.toggle_web_permission()
+        self.assertNotIn("web_research", self.window.profile.allowed_scopes)
+        with patch.object(qt.QMessageBox, "question", return_value=qt.QMessageBox.Yes):
+            self.window.toggle_web_permission()
+        self.assertIn("web_research", self.window.store.load().allowed_scopes)
+        self.wait_until(lambda: not self.window.busy)
+        self.window.toggle_web_permission()
+        self.assertNotIn("web_research", self.window.store.load().allowed_scopes)
 
     def test_profile_import_requires_confirmation(self):
         restored = AIProfile(provider="disabled", assistant_name="Восстановленная")

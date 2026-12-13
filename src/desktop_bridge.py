@@ -19,6 +19,7 @@ class DesktopBridge:
         self.root = root.resolve()
         self.events: queue.Queue[tuple[str, str]] = queue.Queue(maxsize=2000)
         self.typed_events: queue.Queue[RuntimeEvent] = queue.Queue(maxsize=64)
+        self.render_web_sources = False
         self.process: subprocess.Popen | None = None
         self.mode = "text"
         self._lock = threading.RLock()
@@ -113,6 +114,9 @@ class DesktopBridge:
                         continue
                     # Profile metadata is available only through the typed
                     # queue; keep it out of the legacy chat/event stream.
+                    if self.render_web_sources and event.data and event.data.get("kind") == "web_sources":
+                        self.emit("web_sources", event.data["sources"])
+                        continue
                     if event.kind != "profile":
                         self.emit(event.kind, event.text)
                     if event.data is not None:

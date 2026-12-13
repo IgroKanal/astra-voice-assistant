@@ -586,6 +586,13 @@ class AIClient:
     def _build_answer_system_prompt(self) -> str:
         from src.assistant_persona import character_instruction
 
+        if self.settings.speech_language.casefold().startswith("en"):
+            return (
+                f"{self.settings.llm_system_prompt}\n"
+                f"Your name is {self.settings.assistant_name}. "
+                "Reply in concise, plain English. Give only the final answer. "
+                "Keep internal reasoning, drafts and analysis private."
+            )
         return (
             f"{self.settings.llm_system_prompt}\n"
             f"Твоё имя ассистента — {getattr(self.settings, 'assistant_name', 'Астра')}.\n"

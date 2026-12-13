@@ -42,6 +42,18 @@ py -3.12 -m venv .venv
 
 Версия исходников — **3.1.0**. Qt-приложение и отдельный runtime Astra собраны вместе в переносимый 2D-пакет; на целевой Windows он прошёл проверку запуска в offscreen-режиме и автоматические проверки состава. Реальная визуальная и голосовая приёмка остаётся открытой, поэтому это ещё не стабильный выпуск. Состояние функций и оставшиеся проверки описаны в [документации](docs/README.md).
 
+## English preview
+
+In Settings, choose **English** for the interface and **English (US)** for voice commands. Save and restart Astra to change the interface. Enable the microphone to try:
+
+- “Astra, what time is it?”
+- “Astra, open Notepad.”
+- “Astra, next track.”
+- “Astra, find file Report.pdf.” Select a folder and allow voice file access first.
+- “Astra, research online …” Enable web search and select a local Ollama model first.
+
+English recognition uses the configured online speech recognizer. General replies use the English Edge voice unless you choose a Windows voice. Reading private documents aloud requires a compatible local Windows voice. Some diagnostics and command outcomes still appear in Russian.
+
 ```bat
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\run_current_gate.ps1
 ```

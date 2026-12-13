@@ -33,9 +33,18 @@ VersionInfoTextVersion={#AstraVersion}
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+russian.DesktopIcon=Создать ярлык на рабочем столе
+english.DesktopIcon=Create a desktop shortcut
+russian.AdditionalIcons=Дополнительные ярлыки:
+english.AdditionalIcons=Additional shortcuts:
+russian.LaunchAstra=Запустить Astra Voice Assistant
+english.LaunchAstra=Launch Astra Voice Assistant
 
 [Tasks]
-Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; GroupDescription: "Дополнительные ярлыки:"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:DesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
 Source: "{#PreviewDir}\*"; DestDir: "{app}"; Excludes: "logs\*,*.log,*.tmp"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -45,7 +54,7 @@ Name: "{autoprograms}\Astra Voice Assistant"; Filename: "{app}\Astra.exe"; Worki
 Name: "{autodesktop}\Astra Voice Assistant"; Filename: "{app}\Astra.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Astra.exe"; Description: "Запустить Astra Voice Assistant"; WorkingDir: "{app}"; Flags: postinstall skipifsilent nowait
+Filename: "{app}\Astra.exe"; Description: "{cm:LaunchAstra}"; WorkingDir: "{app}"; Flags: postinstall skipifsilent nowait
 
 ; User data lives in %LOCALAPPDATA%\AstraVoiceAssistant and is deliberately
 ; absent from [UninstallDelete], so uninstall never removes settings, memory,

@@ -37,6 +37,7 @@ class VoiceWebResearch:
             provider="ollama",
             model=self.settings.llm_model,
             base_url=self.settings.llm_base_url,
+            speech_language="en-US" if self.settings.speech_language.casefold().startswith("en") else "auto",
         ).validate()
         grant = self.grant_factory(
             {"search", "read"},

@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import QDateTime, QLocale, QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QDateTime, QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction, QColor, QCloseEvent, QCursor, QGuiApplication, QIcon, QKeySequence,
     QPainter, QPen, QPixmap, QRadialGradient,
@@ -29,6 +29,8 @@ from PySide6.QtWidgets import (
 from src.action_audit import record_action
 from src.action_policy import ALL_SCOPES, capability_catalog
 from src.desktop_bridge import DesktopBridge
+from src import desktop_language
+from src.desktop_language import choose as permission_text, ui
 from src.desktop_settings import AIProfile, AVATAR_PROFILES, DEFAULT_AVATAR_ID, DesktopSettings
 from src.desktop_tray import microphone_tooltip
 from src.file_workspace import FileWorkspaceGrant, FileWorkspaceGroup
@@ -49,12 +51,6 @@ from src.version import DISPLAY_VERSION
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 LOCAL = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "AstraVoiceAssistant"
-
-def permission_text(ru, en):
-    language = os.environ.get("ASTRA_UI_LANGUAGE", "").strip().casefold()
-    english = language == "en" or (not language and QLocale.system().language() == QLocale.English)
-    return en if english else ru
-
 SCOPE_LABELS = {
     "apps": "Приложения из разрешённого списка", "browser": "Браузер и поиск",
     "folders": "Открытие известных папок", "media": "Медиа и громкость",
@@ -91,14 +87,14 @@ def card():
 
 
 def label(text, role=""):
-    widget = QLabel(text)
+    widget = QLabel(ui(text))
     widget.setObjectName(role)
     widget.setWordWrap(True)
     return widget
 
 
 def button(text, callback, role=""):
-    widget = QPushButton(text)
+    widget = QPushButton(ui(text))
     widget.setCursor(Qt.PointingHandCursor)
     if role:
         widget.setObjectName(role)
@@ -219,6 +215,7 @@ class AstraQtDesktop(QMainWindow):
             self.profile = self.store.load()
         except Exception:
             self.profile = AIProfile()
+        desktop_language.profile_language = self.profile.ui_language
         self.reminder_store = reminder_store
         self.reminder_worker = None
         if reminder_store is not None:
@@ -255,7 +252,7 @@ class AstraQtDesktop(QMainWindow):
         except Exception:
             self.onboarding_available = not self.store.path.exists()
         self.onboarding_banner = None
-        self.setWindowTitle(f"Astra {DISPLAY_VERSION} · личный ассистент")
+        self.setWindowTitle(f"{DISPLAY_VERSION} · " + permission_text("личный ассистент", "personal assistant"))
         self.setWindowIcon(QIcon(str(ROOT / "assets" / "branding" / "astra.ico")))
         app = QApplication.instance()
         if app is not None:
@@ -395,15 +392,15 @@ class AstraQtDesktop(QMainWindow):
 
     def _open_tools_menu(self):
         menu = QMenu(self)
-        menu.addAction("Команды", self.open_command_catalog)
-        menu.addAction("Журнал действий", self.open_action_audit)
-        menu.addAction("Новый диалог", self.new_dialogue)
+        menu.addAction(ui("Команды"), self.open_command_catalog)
+        menu.addAction(ui("Журнал действий"), self.open_action_audit)
+        menu.addAction(ui("Новый диалог"), self.new_dialogue)
         desktop_text = "Скрыть персонаж с рабочего стола" if self.desktop_character is not None and self.desktop_character.isVisible() else "Показать персонажа на рабочем столе"
-        menu.addAction(desktop_text, self.toggle_desktop_character)
-        menu.addAction("Персонаж на весь экран", self.show_character_fullscreen)
+        menu.addAction(ui(desktop_text), self.toggle_desktop_character)
+        menu.addAction(ui("Персонаж на весь экран"), self.show_character_fullscreen)
         menu.addSeparator()
-        menu.addAction("Мастер первого запуска", self.open_onboarding)
-        menu.addAction("Полностью выйти", self.exit_application)
+        menu.addAction(ui("Мастер первого запуска"), self.open_onboarding)
+        menu.addAction(ui("Полностью выйти"), self.exit_application)
         menu.exec(QCursor.pos())
 
     def _build_chat(self):
@@ -437,11 +434,12 @@ class AstraQtDesktop(QMainWindow):
         self.web_permission = button("", self.toggle_web_permission)
         layout.addWidget(self.web_permission)
         self.refresh_web_permission()
-        self.chat.append(f"<span style='color:{CYAN};font-weight:600'>{html.escape(self.assistant_name)}</span><br>Я рядом. Включи голосовой сеанс или напиши сообщение.<br><br>")
+        greeting = ui("Я рядом. Включи голосовой сеанс или напиши сообщение.")
+        self.chat.append(f"<span style='color:{CYAN};font-weight:600'>{html.escape(self.assistant_name)}</span><br>{greeting}<br><br>")
         composer = QHBoxLayout()
         composer.setSpacing(10)
         self.entry = QLineEdit()
-        self.entry.setPlaceholderText("Напиши Astra…")
+        self.entry.setPlaceholderText(ui("Напиши Astra…"))
         self.entry.returnPressed.connect(self.send_text)
         composer.addWidget(self.entry, 1)
         composer.addWidget(button("Отправить", self.send_text, "primary"))
@@ -467,7 +465,7 @@ class AstraQtDesktop(QMainWindow):
         form_layout.setContentsMargins(18, 16, 18, 16)
         form_layout.setSpacing(10)
         self.reminder_text = QLineEdit()
-        self.reminder_text.setPlaceholderText("Что напомнить?")
+        self.reminder_text.setPlaceholderText(ui("Что напомнить?"))
         self.reminder_due = QDateTimeEdit(QDateTime.currentDateTime().addSecs(3600))
         self.reminder_due.setDisplayFormat("dd.MM.yyyy  HH:mm")
         self.reminder_due.setCalendarPopup(True)
@@ -513,7 +511,7 @@ class AstraQtDesktop(QMainWindow):
         self.root_expiry_timer.start(1000)
         search_row = QHBoxLayout()
         self.file_query = QLineEdit()
-        self.file_query.setPlaceholderText("Поиск по имени файла")
+        self.file_query.setPlaceholderText(ui("Поиск по имени файла"))
         self.file_query.returnPressed.connect(self.search_files)
         search_row.addWidget(self.file_query, 1)
         search_row.addWidget(button("Найти", self.search_files))
@@ -538,15 +536,15 @@ class AstraQtDesktop(QMainWindow):
         form = card()
         form_layout = QGridLayout(form)
         self.memory_title = QLineEdit()
-        self.memory_title.setPlaceholderText("Короткое название")
+        self.memory_title.setPlaceholderText(ui("Короткое название"))
         self.memory_text = QLineEdit()
-        self.memory_text.setPlaceholderText("Что запомнить?")
+        self.memory_text.setPlaceholderText(ui("Что запомнить?"))
         form_layout.addWidget(self.memory_title, 0, 0)
         form_layout.addWidget(self.memory_text, 0, 1)
         form_layout.addWidget(button("Сохранить заметку", self.add_memory, "primary"), 0, 2)
         layout.addWidget(form)
         self.memory_query = QLineEdit()
-        self.memory_query.setPlaceholderText("Поиск по заметкам")
+        self.memory_query.setPlaceholderText(ui("Поиск по заметкам"))
         self.memory_query.textChanged.connect(self._refresh_memory)
         layout.addWidget(self.memory_query)
         self.memory_list = QListWidget()
@@ -574,7 +572,7 @@ class AstraQtDesktop(QMainWindow):
         self.name_edit = QLineEdit(self.assistant_name)
         self.name_edit.setMaxLength(32)
         self.avatar_mode = QComboBox()
-        self.avatar_mode.addItem("2D · анимированный полноразмерный портрет", "2d")
+        self.avatar_mode.addItem(ui("2D · анимированный полноразмерный портрет"), "2d")
         self.avatar_mode.setCurrentIndex(0)
         form.addWidget(label("Образ", "muted"), 1, 0)
         form.addWidget(self.avatar_choice, 1, 1)
@@ -679,6 +677,18 @@ class AstraQtDesktop(QMainWindow):
         appearance_layout.addWidget(label("Масштаб после перезапуска", "muted"), 1, 0)
         appearance_layout.addWidget(self.scale_choice, 1, 1)
         appearance_layout.addWidget(self.reduced_motion, 2, 0, 1, 2)
+        self.interface_language = QComboBox()
+        for title, code in ((permission_text("Как в Windows", "System default"), "auto"), ("Русский", "ru"), ("English", "en")):
+            self.interface_language.addItem(title, code)
+        self.interface_language.setCurrentIndex(self.interface_language.findData(self.profile.ui_language))
+        appearance_layout.addWidget(label("Язык интерфейса", "muted"), 3, 0)
+        appearance_layout.addWidget(self.interface_language, 3, 1)
+        self.speech_language = QComboBox()
+        for title, code in ((permission_text("Как в конфигурации", "Project default"), "auto"), ("Русский", "ru-RU"), ("English (US)", "en-US")):
+            self.speech_language.addItem(title, code)
+        self.speech_language.setCurrentIndex(self.speech_language.findData(self.profile.speech_language))
+        appearance_layout.addWidget(label("Язык голосовых команд", "muted"), 4, 0)
+        appearance_layout.addWidget(self.speech_language, 4, 1)
         layout.addWidget(appearance)
 
         self.scope_checks = {}
@@ -707,7 +717,7 @@ class AstraQtDesktop(QMainWindow):
     def _toggle_ai_advanced(self):
         self.ai_advanced_visible = not self.ai_advanced_visible
         self.ai_advanced.setVisible(self.ai_advanced_visible)
-        self.ai_toggle_button.setText("Скрыть подключение" if self.ai_advanced_visible else "Показать подключение")
+        self.ai_toggle_button.setText(ui("Скрыть подключение" if self.ai_advanced_visible else "Показать подключение"))
 
     def _load_character(self):
         avatar_id = self.profile.avatar_id if self.profile.avatar_id in AVATAR_PROFILES else DEFAULT_AVATAR_ID
@@ -956,16 +966,17 @@ class AstraQtDesktop(QMainWindow):
     def _set_voice_status(self, text):
         if not text:
             return
+        self.runtime_status_text = text
         if self.home_status is not None:
-            self.home_status.setText(text)
+            self.home_status.setText(ui(text))
         if self.voice_status is not None:
-            self.voice_status.setText(text)
+            self.voice_status.setText(ui(text))
         self.character.set_state(text)
         if self.desktop_character is not None:
             self.desktop_character.set_state(text)
         active = self.bridge.running and self.bridge.mode == "voice"
         self.voice_button.setProperty("active", active)
-        self.voice_button.setText("Выключить голос" if active else "Голос")
+        self.voice_button.setText(ui("Выключить голос" if active else "Голос"))
         self.voice_button.style().unpolish(self.voice_button)
         self.voice_button.style().polish(self.voice_button)
         self._refresh_tray_tooltip()
@@ -978,7 +989,7 @@ class AstraQtDesktop(QMainWindow):
                 break
             if kind == "ready":
                 self.busy = False
-                if self.home_status.text() == "Переключение режима…":
+                if self.home_status.text() == ui("Переключение режима…"):
                     active = self.bridge.running and self.bridge.mode == "voice"
                     self._set_voice_status("Голосовой диалог активен. Можно говорить." if active else "Микрофон выключен. Нажми кнопку, когда будешь готов говорить.")
                 self._flush_pending_texts()
@@ -1014,10 +1025,12 @@ class AstraQtDesktop(QMainWindow):
                 self.append_message("Система", text)
             elif kind == "reminder_count":
                 count = int(text)
-                self.setWindowTitle(f"Astra {DISPLAY_VERSION} · личный ассистент" + (f" · напоминаний: {count}" if count else ""))
+                title = permission_text("личный ассистент", "personal assistant")
+                reminders = permission_text(f"напоминаний: {count}", f"reminders: {count}")
+                self.setWindowTitle(f"{DISPLAY_VERSION} · {title}" + (f" · {reminders}" if count else ""))
             elif kind == "error":
                 self._set_voice_status("Ошибка · микрофон выключен")
-                self.append_message("Система", text)
+                self.append_message(permission_text("Система", "System"), ui(text))
             elif kind == "exit":
                 self.cancel_response_button.hide()
                 if not self.busy and not self.bridge.running:
@@ -1052,7 +1065,7 @@ class AstraQtDesktop(QMainWindow):
             self.append_message("Система", "Не удалось доставить напоминание; оно будет повторено после истечения срока доставки.")
 
     def avatar_state(self):
-        text = self.home_status.text().casefold()
+        text = getattr(self, "runtime_status_text", self.home_status.text()).casefold()
         if "ошибка" in text:
             return "error"
         if "говор" in text or "чита" in text:
@@ -1444,10 +1457,11 @@ class AstraQtDesktop(QMainWindow):
         display_name = self.name_edit.text().strip() or avatar["default_name"]
         portraits = Path(getattr(sys, "_MEIPASS", ROOT)) / "assets" / "avatars"
         self.character.reload(portraits / avatar["asset"], display_name, speaking_path=portraits / avatar["speaking_asset"])
-        self.character.set_state(self.home_status.text())
+        status = getattr(self, "runtime_status_text", self.home_status.text())
+        self.character.set_state(status)
         if self.desktop_character is not None:
             self.desktop_character.stage.reload(portraits / avatar["asset"], display_name, speaking_path=portraits / avatar["speaking_asset"])
-            self.desktop_character.stage.set_state(self.home_status.text())
+            self.desktop_character.stage.set_state(status)
         self.settings_status.setText("Образ обновлён для предпросмотра. Нажми «Сохранить», чтобы закрепить.")
 
     def _select_voice(self, voice_id):
@@ -1475,6 +1489,7 @@ class AstraQtDesktop(QMainWindow):
             voice_rate=self.voice_rate.value(), voice_volume=self.voice_volume.value() / 100,
             avatar_mode=self.avatar_mode.currentData(), ui_scale=self.scale_choice.currentData(),
             reduced_motion=self.reduced_motion.isChecked(), memory_enabled=self.memory_enabled.isChecked(),
+            ui_language=self.interface_language.currentData(), speech_language=self.speech_language.currentData(),
             allowed_scopes=tuple(scope for scope, check in self.scope_checks.items() if check.isChecked()),
         ).validate()
 
@@ -1494,7 +1509,10 @@ class AstraQtDesktop(QMainWindow):
             self.onboarding_banner.hide()
         self.character.reduced_motion = profile.reduced_motion
         self._load_character()
-        self.settings_status.setText("Сохранено. Runtime перезапущен в текстовом режиме; микрофон выключен.")
+        self.settings_status.setText(permission_text(
+            "Сохранено. Микрофон выключен. Язык интерфейса изменится после перезапуска Astra.",
+            "Saved. The microphone is off. Restart Astra to apply the interface language.",
+        ))
         self.switch_mode("text")
 
     def reset_settings(self):
@@ -1504,6 +1522,8 @@ class AstraQtDesktop(QMainWindow):
             self.profile = AIProfile()
         self.refresh_web_permission()
         self.refresh_voice_files_permission()
+        self.interface_language.setCurrentIndex(self.interface_language.findData(self.profile.ui_language))
+        self.speech_language.setCurrentIndex(self.speech_language.findData(self.profile.speech_language))
         self.character_draft = {key: dict(value) for key, value in self.profile.character_profiles.items()}
         self.avatar_choice.setCurrentText(AVATAR_PROFILES[self.profile.avatar_id]["label"])
         self.current_avatar_draft = self.profile.avatar_id
@@ -1668,9 +1688,9 @@ class AstraQtDesktop(QMainWindow):
             return
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
         self.tray_menu = QMenu(self)
-        open_action = self.tray_menu.addAction("Открыть Astra", self.show_from_tray)
-        self.tray_mode_action = self.tray_menu.addAction("Включить микрофон", self.toggle_tray_microphone)
-        self.tray_menu.addAction("Полностью выйти", self.exit_application)
+        open_action = self.tray_menu.addAction(ui("Открыть Astra"), self.show_from_tray)
+        self.tray_mode_action = self.tray_menu.addAction(ui("Включить микрофон"), self.toggle_tray_microphone)
+        self.tray_menu.addAction(ui("Полностью выйти"), self.exit_application)
         self.tray.setContextMenu(self.tray_menu)
         self.tray.activated.connect(lambda reason: self.show_from_tray() if reason in {QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick} else None)
         self._refresh_tray_tooltip()
@@ -1712,9 +1732,13 @@ class AstraQtDesktop(QMainWindow):
         if self.tray is None:
             return
         mode = self.bridge.mode if self.bridge.running else "text"
-        self.tray.setToolTip(microphone_tooltip(mode, self.home_status.text()))
+        status = getattr(self, "runtime_status_text", self.home_status.text())
+        self.tray.setToolTip(permission_text(
+            microphone_tooltip(mode, status),
+            "Astra · Microphone on" if mode == "voice" else "Astra · Microphone off",
+        ))
         if self.tray_mode_action is not None:
-            self.tray_mode_action.setText("Выключить микрофон" if mode == "voice" else "Включить микрофон")
+            self.tray_mode_action.setText(ui("Выключить микрофон" if mode == "voice" else "Включить микрофон"))
 
     def closeEvent(self, event: QCloseEvent):
         if not self.force_exit and not self.closing:
@@ -1751,7 +1775,7 @@ class BootSplash(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.phase = 0.0
         self.stage_index = 0
-        self.stage_text = "Пробуждение Astra…"
+        self.stage_text = permission_text("Пробуждение Astra…", "Starting Astra…")
         self.logo = QPixmap(str(ROOT / "assets" / "branding" / "astra.png"))
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -1839,6 +1863,10 @@ def main():
     app.setApplicationName("Astra")
     app.setStyle("Fusion")
     app.setWindowIcon(QIcon(str(ROOT / "assets" / "branding" / "astra.ico")))
+    try:
+        desktop_language.profile_language = DesktopSettings().load().ui_language
+    except Exception:
+        desktop_language.profile_language = "auto"
     splash = create_splash()
     splash.showFullScreen()
     app.processEvents()
@@ -1847,7 +1875,10 @@ def main():
     except Exception:
         reminders = None
     window = AstraQtDesktop(reminders)
-    boot_steps = ["Загрузка персонажа…", "Проверка памяти…", "Подготовка команд…", "Запуск runtime…", "Синхронизация интерфейса…"]
+    boot_steps = permission_text(
+        ["Загрузка персонажа…", "Проверка памяти…", "Подготовка команд…", "Запуск runtime…", "Синхронизация интерфейса…"],
+        ["Loading character…", "Checking memory…", "Preparing commands…", "Starting runtime…", "Connecting interface…"],
+    )
     boot_state = {"index": 0}
 
     def advance_boot():

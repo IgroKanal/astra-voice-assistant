@@ -19,6 +19,18 @@ class CommandGroup:
     title: str
     examples: tuple[CommandExample, ...]
 
+ENGLISH_GROUP = CommandGroup("english", "English commands", (
+    CommandExample("en_time", "Time", "what time is it", "Ask for the current time."),
+    CommandExample("en_date", "Date", "what is the date", "Ask for today's date."),
+    CommandExample("en_music", "Next track", "next track", "Skip to the next track."),
+    CommandExample("en_window", "Window", "minimize window", "Minimize the active window."),
+    CommandExample("en_notepad", "Notepad", "open Notepad", "Open the configured Windows Notepad."),
+    CommandExample("en_file", "Find a file", "find file Report.pdf", "Search folders that you allowed Astra to access."),
+    CommandExample("en_web", "Web research", "research online What changed in Python 3.12?", "Find public sources with Bing and summarize them using local Ollama. Requires web permission."),
+    CommandExample("en_reminders", "Reminders", "list reminders", "List upcoming reminders."),
+    CommandExample("en_remind_in", "Set a reminder", "remind me in 10 minutes to stretch", "Schedule a local reminder."),
+))
+
 
 COMMAND_GROUPS = (
     CommandGroup("basic", "Основное", (

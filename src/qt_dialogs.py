@@ -16,7 +16,8 @@ from PySide6.QtWidgets import (
 )
 
 from src.action_audit import default_audit
-from src.command_catalog import search_command_examples
+from src.command_catalog import ENGLISH_GROUP, search_command_examples
+from src.desktop_language import choose, ui
 from src.desktop_settings import AIProfile, AVATAR_PROFILES, DEFAULT_AVATAR_ID, DesktopSettings
 from src.file_rag import FileQuestionSession
 from src.file_group_transactions import FileWorkspaceGroupTransactions
@@ -27,7 +28,7 @@ from src.skill_executor import ActionPlan, PlanDenied, SkillCall, SkillExecutor
 
 
 def _label(text="", role=""):
-    widget = QLabel(text)
+    widget = QLabel(ui(text))
     widget.setWordWrap(True)
     if role:
         widget.setObjectName(role)
@@ -35,7 +36,7 @@ def _label(text="", role=""):
 
 
 def _button(text, callback, role=""):
-    widget = QPushButton(text)
+    widget = QPushButton(ui(text))
     widget.setCursor(Qt.PointingHandCursor)
     if role:
         widget.setObjectName(role)
@@ -87,7 +88,7 @@ class OnboardingDialog(QDialog):
         except Exception:
             self.initial = AIProfile(provider="disabled")
         self.saved_profile = None
-        self.setWindowTitle("Astra · первый запуск")
+        self.setWindowTitle(ui("Astra · первый запуск"))
         self.setMinimumSize(760, 540)
         self.setModal(True)
         layout = QVBoxLayout(self)
@@ -214,13 +215,13 @@ class CommandCatalogDialog(QDialog):
         super().__init__(parent)
         self.insert_command = insert_command
         self.entries = {}
-        self.setWindowTitle("Astra · команды")
+        self.setWindowTitle(ui("Astra · команды"))
         self.resize(900, 600)
         layout = QVBoxLayout(self)
         layout.addWidget(_label("Команды Astra", "title"))
         layout.addWidget(_label("Выбранный пример только вставляется в поле чата и не запускается автоматически.", "muted"))
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Поиск по названию, команде или описанию")
+        self.search.setPlaceholderText(choose("Поиск по названию, команде или описанию", "Search commands"))
         layout.addWidget(self.search)
         body = QHBoxLayout()
         self.listing = QListWidget()
@@ -252,13 +253,20 @@ class CommandCatalogDialog(QDialog):
     def refresh(self):
         self.listing.clear()
         self.entries.clear()
-        matches = search_command_examples(self.search.text())
+        if choose(False, True):
+            query = self.search.text().strip().casefold()
+            matches = [
+                (ENGLISH_GROUP, example) for example in ENGLISH_GROUP.examples
+                if query in f"{example.title} {example.phrase} {example.description}".casefold()
+            ]
+        else:
+            matches = search_command_examples(self.search.text())
         for group, example in matches:
             item = QListWidgetItem(f"{group.title} · {example.title}")
             item.setData(Qt.UserRole, example.key)
             self.entries[example.key] = (group, example)
             self.listing.addItem(item)
-        self.count.setText(f"Найдено: {len(matches)}")
+        self.count.setText(choose(f"Найдено: {len(matches)}", f"Found: {len(matches)}"))
         self.select_item()
 
     def select_item(self, *_args):
@@ -266,13 +274,14 @@ class CommandCatalogDialog(QDialog):
         entry = self.entries.get(item.data(Qt.UserRole)) if item is not None else None
         self.insert_button.setEnabled(entry is not None)
         if entry is None:
-            self.title.setText("Выбери команду слева")
+            self.title.setText(ui("Выбери команду слева"))
             self.phrase.clear()
             self.description.clear()
             return
         _group, example = entry
         self.title.setText(example.title)
-        self.phrase.setText(f"«{self.parent().assistant_name}, {example.phrase}»")
+        wake = "Astra" if example.key.startswith("en_") else self.parent().assistant_name
+        self.phrase.setText(f"«{wake}, {example.phrase}»")
         self.description.setText(example.description)
 
     def insert_selected(self):
@@ -312,7 +321,7 @@ class ActionAuditDialog(QDialog):
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle("Astra · журнал действий")
+        self.setWindowTitle(ui("Astra · журнал действий"))
         self.resize(940, 640)
         layout = QVBoxLayout(self)
         layout.addWidget(_label("История действий", "title"))
@@ -416,7 +425,7 @@ class FileOperationsDialog(QDialog):
         self.workspace = workspace
         self.transactions = transactions or FileTransactions(workspace)
         self.busy = False
-        self.setWindowTitle("Astra · файловые операции")
+        self.setWindowTitle(ui("Astra · файловые операции"))
         self.resize(980, 760)
         layout = QVBoxLayout(self)
         layout.addWidget(_label("Файловые операции", "title"))
@@ -428,7 +437,7 @@ class FileOperationsDialog(QDialog):
                 row = QHBoxLayout()
                 row.addWidget(_label(alias, "muted"))
                 for title, setter in (("Запись", self.transactions.grant_write), ("Корзина", self.transactions.grant_trash)):
-                    check = QCheckBox(title)
+                    check = QCheckBox(ui(title))
                     check.toggled.connect(
                         lambda enabled, key=alias, operation=setter, widget=check:
                         self._set_group_grant(key, operation, widget, enabled)
@@ -454,8 +463,8 @@ class FileOperationsDialog(QDialog):
         form = QFormLayout()
         self.source = QLineEdit()
         self.destination = QLineEdit()
-        form.addRow("Источник · относительный путь", self.source)
-        form.addRow("Назначение · относительный путь", self.destination)
+        form.addRow(ui("Источник · относительный путь"), self.source)
+        form.addRow(ui("Назначение · относительный путь"), self.destination)
         layout.addLayout(form)
         layout.addWidget(_label("Текст нового содержимого · только для создания или замены", "muted"))
         self.content = QPlainTextEdit()
@@ -611,7 +620,7 @@ class FileQuestionDialog(QDialog):
         self.generation = 0
         self.cancelled = None
         self.running = False
-        self.setWindowTitle("Astra · вопрос по выбранным файлам")
+        self.setWindowTitle(ui("Astra · вопрос по выбранным файлам"))
         self.resize(900, 680)
         layout = QVBoxLayout(self)
         layout.addWidget(_label("Выбранные файлы:\n" + "\n".join(self.session.relatives), "section"))
@@ -717,7 +726,7 @@ class FilePlanDialog(QDialog):
         self.worker_running = False
         self.planner_running = False
         self.cancel_event = threading.Event()
-        self.setWindowTitle("Astra · план файловой задачи")
+        self.setWindowTitle(ui("Astra · план файловой задачи"))
         self.resize(940, 780)
         layout = QVBoxLayout(self)
         layout.addWidget(_label("План в выбранной папке", "title"))

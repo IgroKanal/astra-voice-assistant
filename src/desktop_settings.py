@@ -51,8 +51,12 @@ class AIProfile:
     avatar_mode: str = "2d"
     ui_scale: int = 100
     reduced_motion: bool = False
+    speech_language: str = "auto"
+    ui_language: str = "auto"
 
     def validate(self):
+        if self.speech_language not in ("auto", "ru-RU", "en-US") or self.ui_language not in ("auto", "ru", "en"):
+            raise ValueError("Unsupported interface or speech language")
         if self.provider not in {"env", "disabled", "ollama", "gemini", "compatible"}:
             raise ValueError("Неизвестный провайдер")
         if not isinstance(self.allowed_scopes, (tuple, list)) or len(self.allowed_scopes) > len(ALL_SCOPES) or any(scope not in ALL_SCOPES for scope in self.allowed_scopes):
@@ -311,7 +315,14 @@ class DesktopSettings:
         configured_voice = str(voice_id or "").strip()
         yandex_voice_id = configured_voice.split(":", 1)[-1].casefold() if configured_voice.casefold().startswith("yandex:") else configured_voice.casefold()
         use_yandex_tts = settings.tts_engine == "yandex" or yandex_voice_id in RUSSIAN_VOICES
-        if use_yandex_tts:
+        speech_language = settings.speech_language if profile.speech_language == "auto" else profile.speech_language
+        english = speech_language.casefold().startswith("en")
+        if english:
+            # SpeechKit character voices are Russian. Use the existing Edge
+            # path with English defaults when English speech is selected.
+            tts_engine = "sapi" if configured_voice and yandex_voice_id not in RUSSIAN_VOICES else "edge"
+            voice_id = configured_voice if tts_engine == "sapi" else ""
+        elif use_yandex_tts:
             # Explicit provider selection wins over legacy Windows SAPI voice
             # IDs stored by older settings screens. A named Yandex override is
             # honored; otherwise the avatar receives its mapped Russian voice.
@@ -338,6 +349,15 @@ class DesktopSettings:
             tts_engine = settings.tts_engine
             voice_id = settings.tts_voice_name
         phrases = list(dict.fromkeys([name.casefold(), *settings.wake_phrases]))
+        if english:
+            phrases = list(dict.fromkeys(["astra", "hey astra", *phrases]))
+            settings = replace(
+                settings, speech_language=speech_language, stt_prefer_cyrillic=False,
+                wake_response_text="I'm listening.",
+                tts_edge_voice="en-US-AriaNeural", tts_edge_fallback_voice="en-US-GuyNeural",
+            )
+        else:
+            settings = replace(settings, speech_language=speech_language)
         settings = replace(settings, action_permissions=tuple(profile.allowed_scopes), assistant_name=name, assistant_gender=AVATAR_PROFILES[profile.avatar_id]["gender"], assistant_avatar_id=profile.avatar_id, wake_phrases=phrases, tts_engine=tts_engine, tts_voice_name=voice_id, tts_rate=profile.voice_rate, tts_volume=profile.voice_volume, stt_device_index=profile.microphone_index, stt_device_identity=profile.microphone_identity, stt_device_endpoint_identity=endpoint_identity)
         if profile.provider == "env":
             return settings

@@ -125,7 +125,7 @@ def main():
                 "src.profile_backup", "src.backup_crypto", "src.portable_memory_backup",
                 "src.portable_reminder_backup", "src.action_audit", "src.command_catalog",
                 "src.desktop_file_search", "src.desktop_tray", "src.qt_theme", "src.qt_widgets",
-                "src.qt_dialogs", "src.qt_voice_files",
+                "src.qt_dialogs", "src.qt_voice_files", "src.desktop_language",
             }
             missing_modules = sorted(required_modules.difference(modules))
             if missing_modules:

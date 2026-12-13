@@ -415,6 +415,8 @@ class VoiceIO:
             if getattr(self.settings, "assistant_gender", "female") == "male":
                 return self._EDGE_DEFAULT_MALE_VOICE, self._EDGE_DEFAULT_FEMALE_VOICE
             return self._EDGE_DEFAULT_FEMALE_VOICE, self._EDGE_DEFAULT_MALE_VOICE
+        if (primary, fallback) == ("en-US-AriaNeural", "en-US-GuyNeural") and getattr(self.settings, "assistant_gender", "female") == "male":
+            return fallback, primary
         return primary, fallback
 
     def _sapi_voice_gender(self, voice: Any) -> str:

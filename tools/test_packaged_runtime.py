@@ -56,6 +56,19 @@ def main():
     assert "Начала новый диалог" in result.stdout, "Frozen runtime did not acknowledge the new dialogue"
     assert "Traceback" not in result.stderr, result.stderr
     assert "@ASTRA_EVENT" in result.stdout, "Structured desktop protocol is missing"
+    with tempfile.TemporaryDirectory(prefix="astra-english-runtime-check-") as temp:
+        english_env = dict(env, LOCALAPPDATA=temp, SPEECH_LANGUAGE="en-US", WAKE_PHRASES="astra,hey astra")
+        english = subprocess.run(
+            [str(runtime), "--text"], input="Hey Astra, what time is it?\n",
+            cwd=root, env=english_env, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=45, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        events = [parse_event_record(line) for line in english.stdout.splitlines()]
+        assert english.returncode == 0 and any(
+            event and event.kind == "assistant" and event.text.startswith("It's ")
+            for event in events
+        ), english.stdout + english.stderr
+        print("PACKAGED_ENGLISH_PASS: frozen runtime answered a wake-gated English time command")
     print("PACKAGED_RUNTIME_PASS: standalone executable answered a local command, reset dialogue and exited cleanly")
 
 

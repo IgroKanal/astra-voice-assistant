@@ -1854,11 +1854,71 @@ def _parse_background_task_command(raw_text: str, normalized: str) -> ParsedComm
     return None
 
 
+_ENGLISH_COMMANDS = {
+    "what time is it": (CommandType.GET_TIME, ""),
+    "tell me the time": (CommandType.GET_TIME, ""),
+    "what is the date": (CommandType.GET_DATE, ""),
+    "what's today's date": (CommandType.GET_DATE, ""),
+    "show commands": (CommandType.HELP, "general"),
+    "help": (CommandType.HELP, "general"),
+    "next track": (CommandType.KEYBOARD_SHORTCUT, "media_next"),
+    "previous track": (CommandType.KEYBOARD_SHORTCUT, "media_previous"),
+    "play or pause music": (CommandType.KEYBOARD_SHORTCUT, "media_play_pause"),
+    "resume music": (CommandType.KEYBOARD_SHORTCUT, "media_play"),
+    "minimize window": (CommandType.WINDOW_CONTROL, "minimize"),
+    "maximize window": (CommandType.WINDOW_CONTROL, "maximize"),
+    "restore window": (CommandType.WINDOW_CONTROL, "restore"),
+    "open notepad": (CommandType.OPEN_APP, "блокнот"),
+    "open calculator": (CommandType.OPEN_APP, "калькулятор"),
+    "read more": (CommandType.FILE_READ, FILE_READ_NEXT_TARGET),
+    "list reminders": (CommandType.REMINDER, LIST_UPCOMING_REMINDERS_TARGET),
+    "show reminders": (CommandType.REMINDER, LIST_UPCOMING_REMINDERS_TARGET),
+}
+
+
+def _parse_english_command(raw: str) -> ParsedCommand | None:
+    # Keep arguments from the original transcript. Only the fixed command
+    # prefix is matched here; typed handlers still enforce all permissions.
+    clean = raw.strip()
+    exact = _ENGLISH_COMMANDS.get(" ".join(clean.casefold().rstrip("?!.,").split()))
+    if exact:
+        return ParsedCommand(exact[0], text=clean, target=exact[1])
+    reminder = re.fullmatch(
+        r"remind me in ([0-9]{1,5}) (seconds?|minutes?|hours?) (?:to )?(.{1,1000})",
+        clean, flags=re.IGNORECASE,
+    )
+    if reminder:
+        amount, unit, message = reminder.groups()
+        delay = int(amount) * {"second": 1, "minute": 60, "hour": 3600}[unit.casefold().rstrip("s")]
+        if 1 <= delay <= 30 * 86400 and message.isprintable():
+            return ParsedCommand(CommandType.REMINDER, text=clean, target=json.dumps(
+                {"delay": delay, "text": message}, ensure_ascii=False
+            ))
+    for prefix, command_type in (
+        ("find file", CommandType.FILE_SEARCH),
+        ("open file", CommandType.FILE_OPEN),
+        ("read file", CommandType.FILE_READ),
+        ("research online", CommandType.WEB_ANSWER),
+    ):
+        tail = _memory_match_tail(clean, prefix)
+        if not tail or not all(char.isprintable() and unicodedata.category(char) not in {"Cf", "Cs"} for char in tail):
+            continue
+        if command_type == CommandType.WEB_ANSWER:
+            if len(tail) <= 300:
+                return ParsedCommand(command_type, text=clean, target=tail)
+        elif 2 <= len(tail) <= 120 and not any(char in tail for char in "/\\:"):
+            return ParsedCommand(command_type, text=clean, target=tail)
+    return None
+
+
 def parse_command_text(text: str) -> ParsedCommand:
     """Определяет тип команды уже без wake phrase."""
     normalized = remove_filler_words(text)
     if not normalized:
         return ParsedCommand(CommandType.EMPTY)
+    english = _parse_english_command(text)
+    if english is not None:
+        return english
 
     if normalized in CLEAR_DIALOGUE_COMMANDS:
         return ParsedCommand(CommandType.CLEAR_DIALOGUE, text=normalized)

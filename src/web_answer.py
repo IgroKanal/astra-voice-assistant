@@ -219,7 +219,8 @@ class WebQuestionSession:
             )
             answer = local_ollama.chat(
                 self.profile.model,
-                self.SYSTEM_PROMPT,
+                self.SYSTEM_PROMPT.replace("по-русски", "по-английски", 1)
+                if self.profile.speech_language == "en-US" else self.SYSTEM_PROMPT,
                 query,
                 max_tokens=600,
                 memory_context=context,

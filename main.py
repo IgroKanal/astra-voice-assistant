@@ -1866,7 +1866,11 @@ def handle_action(
             from src.reminders import ReminderStore
             path = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "AstraVoiceAssistant" / "reminders.sqlite"
             ReminderStore(path).add(data["text"], time.time() + data["delay"])
-            ctx.respond("Напоминание сохранено. Оно появится в запущенном приложении Astra.")
+            ctx.respond(
+                "Reminder saved. It will appear while Astra is running."
+                if ctx.settings.speech_language.casefold().startswith("en")
+                else "Напоминание сохранено. Оно появится в запущенном приложении Astra."
+            )
         except Exception:
             ctx.respond("Не удалось сохранить напоминание. Проверь раздел «Задачи».")
         return True
@@ -2150,16 +2154,27 @@ def handle_action(
         return True
 
     if action.type == ActionType.HELP:
+        if ctx.settings.speech_language.casefold().startswith("en"):
+            ctx.respond(
+                'Say “Astra” before a voice command. Try “what time is it”, “next track”, '
+                '“minimize window”, “open Notepad”, “find file Report.pdf”, or “research online” '
+                'followed by your question. File and web commands require permission.'
+            )
+            return True
         ctx.respond(build_help_text(action.target or action.query or "general", ctx.settings))
         return True
 
     if action.type == ActionType.GET_TIME:
         now = datetime.now().strftime("%H:%M")
-        ctx.respond(f"Сейчас {now}.")
+        ctx.respond(f"It's {now}." if ctx.settings.speech_language.casefold().startswith("en") else f"Сейчас {now}.")
         return True
 
     if action.type == ActionType.GET_DATE:
         now = datetime.now()
+        if ctx.settings.speech_language.casefold().startswith("en"):
+            weekdays = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+            ctx.respond(f"Today is {weekdays[now.weekday()]}, {now:%Y-%m-%d}.")
+            return True
         weekday = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")[now.weekday()]
         ctx.respond(f"Сегодня {weekday}, {now.day:02d}.{now.month:02d}.{now.year}.")
         return True
@@ -2708,7 +2723,8 @@ def _run_voice_mode_impl(
             logger,
         )
     )
-    voice.speak(f"{settings.assistant_name} на связи.")
+    english_speech = settings.speech_language.casefold().startswith("en")
+    voice.speak(f"{settings.assistant_name} is ready." if english_speech else f"{settings.assistant_name} на связи.")
 
     state = TurnState()
     early_speech = EarlySpeechCoordinator(

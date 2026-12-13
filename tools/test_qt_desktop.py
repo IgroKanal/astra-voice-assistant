@@ -68,7 +68,7 @@ class QtDesktopTests(unittest.TestCase):
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="astra-qt-test-")
-        self.env = patch.dict(os.environ, {"LOCALAPPDATA": self.temp.name})
+        self.env = patch.dict(os.environ, {"LOCALAPPDATA": self.temp.name, "ASTRA_UI_LANGUAGE": "ru"})
         self.env.start()
         qt.LOCAL = Path(self.temp.name) / "AstraVoiceAssistant"
         self.bridge_patch = patch.object(qt, "DesktopBridge", FakeBridge)
@@ -131,6 +131,18 @@ class QtDesktopTests(unittest.TestCase):
         self.window._poll()
         self.assertTrue(button.isHidden())
         self.assertTrue(button.isEnabled())
+
+    def test_interface_and_speech_languages_are_saved_independently(self):
+        self.window.interface_language.setCurrentIndex(self.window.interface_language.findData("en"))
+        self.window.speech_language.setCurrentIndex(self.window.speech_language.findData("ru-RU"))
+        self.window.save_settings()
+        profile = self.window.store.load()
+        self.assertEqual((profile.ui_language, profile.speech_language), ("en", "ru-RU"))
+        with patch.dict(os.environ, {"ASTRA_UI_LANGUAGE": "en"}):
+            self.assertEqual(qt.button("Сохранить", lambda: None).text(), "Save")
+            self.window._set_voice_status("Говорю…")
+            self.assertEqual(self.window.home_status.text(), "Speaking…")
+            self.assertEqual(self.window.avatar_state(), "speaking")
 
     def test_text_send_auto_starts_text_channel_without_manual_mode(self):
         self.window.entry.setText("Мику, сколько времени")

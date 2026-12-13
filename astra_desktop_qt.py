@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import QDateTime, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QDateTime, QLocale, QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction, QColor, QCloseEvent, QCursor, QGuiApplication, QIcon, QKeySequence,
     QPainter, QPen, QPixmap, QRadialGradient,
@@ -31,8 +31,8 @@ from src.action_policy import ALL_SCOPES, capability_catalog
 from src.desktop_bridge import DesktopBridge
 from src.desktop_settings import AIProfile, AVATAR_PROFILES, DEFAULT_AVATAR_ID, DesktopSettings
 from src.desktop_tray import microphone_tooltip
-from src.file_transactions import FileTransactions
-from src.file_workspace import FileWorkspace
+from src.file_workspace import FileWorkspaceGrant, FileWorkspaceGroup
+from src.file_group_transactions import FileWorkspaceGroupTransactions
 from src.onboarding_state import OnboardingState
 from src.personal_memory import PersonalMemory
 from src.profile_backup import export_profile, import_profile
@@ -49,6 +49,11 @@ from src.version import DISPLAY_VERSION
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 LOCAL = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "AstraVoiceAssistant"
+
+def permission_text(ru, en):
+    language = os.environ.get("ASTRA_UI_LANGUAGE", "").strip().casefold()
+    english = language == "en" or (not language and QLocale.system().language() == QLocale.English)
+    return en if english else ru
 
 SCOPE_LABELS = {
     "apps": "Приложения из разрешённого списка", "browser": "Браузер и поиск",
@@ -207,6 +212,7 @@ class AstraQtDesktop(QMainWindow):
     def __init__(self, reminder_store=None):
         super().__init__()
         self.bridge = DesktopBridge(ROOT)
+        self.bridge.render_web_sources = True
         self.voice_files = QtVoiceFileController(self.bridge)
         self.store = DesktopSettings()
         try:
@@ -220,6 +226,9 @@ class AstraQtDesktop(QMainWindow):
             self.reminder_worker.start()
         self.memory = PersonalMemory(LOCAL / "memory.sqlite")
         self.workspace = None
+        self.file_grants = []
+        self.file_root_sequence = 0
+        self.file_operations_dialog = None
         self.transactions = None
         self.preview_session = None
         self.character_fullscreen = None
@@ -420,8 +429,14 @@ class AstraQtDesktop(QMainWindow):
         layout.addWidget(voice_card)
         self.chat = QTextBrowser()
         self.chat.setOpenExternalLinks(False)
+        self.chat.setOpenLinks(False)
+        self.chat.anchorClicked.connect(self.open_web_source)
+        self.web_source_urls = set()
         self.chat.setUndoRedoEnabled(True)
         layout.addWidget(self.chat, 1)
+        self.web_permission = button("", self.toggle_web_permission)
+        layout.addWidget(self.web_permission)
+        self.refresh_web_permission()
         self.chat.append(f"<span style='color:{CYAN};font-weight:600'>{html.escape(self.assistant_name)}</span><br>Я рядом. Включи голосовой сеанс или напиши сообщение.<br><br>")
         composer = QHBoxLayout()
         composer.setSpacing(10)
@@ -476,13 +491,26 @@ class AstraQtDesktop(QMainWindow):
         layout.addLayout(actions)
 
     def _build_files(self):
-        layout = self.add_page("Файлы", "Доступ только к явно выбранной папке. Права записи и Корзины выдаются отдельно и временно.")
+        layout = self.add_page("Файлы", permission_text(
+            "Добавь нужные папки. Каждая получает отдельный временный доступ.",
+            "Add folders to give each one temporary access.",
+        ))
         row = QHBoxLayout()
-        row.addWidget(button("Выбрать папку", self.choose_workspace, "primary"))
-        row.addWidget(button("Отозвать доступ", self.close_workspace))
+        row.addWidget(button(permission_text("Добавить папку", "Add folder"), self.choose_workspace, "primary"))
+        row.addWidget(button(permission_text("Отозвать выбранную", "Revoke selected"), self.revoke_selected_root))
+        row.addWidget(button(permission_text("Отозвать все", "Revoke all"), self.close_workspace))
+        self.voice_files_permission = button("", self.toggle_voice_files_permission)
+        row.addWidget(self.voice_files_permission)
+        self.refresh_voice_files_permission()
         self.workspace_label = label("Папка не выбрана", "muted")
         row.addWidget(self.workspace_label, 1)
         layout.addLayout(row)
+        self.file_roots = QListWidget()
+        self.file_roots.setMaximumHeight(125)
+        layout.addWidget(self.file_roots)
+        self.root_expiry_timer = QTimer(self)
+        self.root_expiry_timer.timeout.connect(self.refresh_workspace_roots)
+        self.root_expiry_timer.start(1000)
         search_row = QHBoxLayout()
         self.file_query = QLineEdit()
         self.file_query.setPlaceholderText("Поиск по имени файла")
@@ -814,6 +842,90 @@ class AstraQtDesktop(QMainWindow):
         safe_text = html.escape(text).replace("\n", "<br>")
         self.chat.append(f"<span style='color:{color};font-weight:600'>{safe_who}</span><br>{safe_text}<br>")
 
+    def show_web_sources(self, sources):
+        if len(self.web_source_urls) + len(sources) > 300:
+            self.web_source_urls.clear()
+        rows = []
+        for source in sources:
+            url = source["url"]
+            self.web_source_urls.add(url)
+            host = QUrl(url).host()
+            rows.append(
+                f'<a href="{html.escape(url, quote=True)}">[{source["index"]}] '
+                f'{html.escape(source["title"])}</a> · {html.escape(host)}'
+            )
+        heading = permission_text("Веб-источники", "Web sources")
+        self.chat.append(f"<b>{heading}</b><br>" + "<br>".join(rows))
+
+    def open_web_source(self, url):
+        from PySide6.QtGui import QDesktopServices
+
+        # Match Qt's encoded representation only against validated IPC URLs.
+        if any(url == QUrl(allowed) for allowed in self.web_source_urls):
+            QDesktopServices.openUrl(url)
+
+    def refresh_web_permission(self):
+        enabled = "web_research" in self.profile.allowed_scopes
+        self.web_permission.setText(
+            permission_text("Веб-поиск разрешён · отозвать", "Web search enabled · revoke")
+            if enabled else permission_text("Разрешить веб-поиск", "Allow web search")
+        )
+
+    def refresh_voice_files_permission(self):
+        scopes = {"files", "open_files", "read_files", "ask_files"}
+        enabled = scopes.issubset(self.profile.allowed_scopes)
+        self.voice_files_permission.setText(
+            permission_text("Голосовой доступ · отозвать", "Voice file access enabled · revoke")
+            if enabled else permission_text("Разрешить голосовой доступ", "Allow voice file access")
+        )
+
+    def toggle_web_permission(self):
+        enabled = "web_research" in self.profile.allowed_scopes
+        self.change_scopes(
+            {"web_research"}, not enabled, "web",
+            permission_text(
+                "По явной команде Astra отправит поисковый запрос в Bing и прочитает публичные страницы. "
+                "Ответ формирует локальная Ollama. При облачной озвучке текст ответа также уходит выбранному сервису.",
+                "On request, Astra sends the search query to Bing and reads public pages. Local Ollama writes the answer. "
+                "Cloud speech sends the spoken answer to the selected provider.",
+            ),
+        )
+
+    def toggle_voice_files_permission(self):
+        scopes = {"files", "open_files", "read_files", "ask_files"}
+        self.change_scopes(
+            scopes, not bool(scopes.intersection(self.profile.allowed_scopes)), "files",
+            permission_text(
+                "Голос получит поиск, чтение и открытие в выбранных папках с действующим сроком. "
+                "Для вопросов по файлам используется локальная Ollama.",
+                "Voice commands can search, read and open files in approved folders while access is active. "
+                "File questions use local Ollama.",
+            ),
+        )
+
+    def change_scopes(self, scopes, enabled, audit_prefix, disclosure):
+        if enabled and QMessageBox.question(
+            self, permission_text("Разрешение Astra", "Astra permission"), disclosure,
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        ) != QMessageBox.Yes:
+            return
+        current = set(self.profile.allowed_scopes)
+        updated = current | scopes if enabled else current - scopes
+        profile = replace(self.profile, allowed_scopes=tuple(scope for scope in ALL_SCOPES if scope in updated))
+        try:
+            self.store.save(profile)
+        except Exception as exc:
+            QMessageBox.warning(self, "Разрешение Astra", str(exc))
+            return
+        self.profile = profile
+        for scope in scopes:
+            self.scope_checks[scope].setChecked(enabled)
+        self.refresh_web_permission()
+        self.refresh_voice_files_permission()
+        record_action(f"{audit_prefix}.{'grant' if enabled else 'revoke'}", "succeeded")
+        # Restart the runtime so a revoked scope cannot be used by the old instance.
+        self.switch_mode(self.bridge.mode if self.bridge.running else None)
+
     def switch_mode(self, mode):
         if self.closing:
             return
@@ -879,6 +991,8 @@ class AstraQtDesktop(QMainWindow):
                 self._set_voice_status(text)
             elif kind == "assistant":
                 self.append_message(self.assistant_name, text)
+            elif kind == "web_sources":
+                self.show_web_sources(text)
             elif kind == "activity":
                 if text == "response:start":
                     available = self.bridge.cancel_response_available
@@ -891,6 +1005,7 @@ class AstraQtDesktop(QMainWindow):
                 self.append_message("Ты · голос", text)
             elif kind == "conversation_reset":
                 self.chat.clear()
+                self.web_source_urls.clear()
             elif kind in {"file_search_request", "file_open_request", "file_read_request", "file_question_request"}:
                 self.voice_files.handle(kind.removeprefix("file_").removesuffix("_request"), text)
             elif kind == "reminder":
@@ -1020,32 +1135,105 @@ class AstraQtDesktop(QMainWindow):
             QMessageBox.warning(self, "Astra · напоминания", str(exc))
 
     def choose_workspace(self):
-        selected = QFileDialog.getExistingDirectory(self, "Разрешить папку на эту сессию")
+        selected = QFileDialog.getExistingDirectory(self, "Выбрать папку")
         if not selected:
             return
+        if QMessageBox.question(
+            self, permission_text("Доступ на один час", "Allow access for one hour"),
+            permission_text(
+                "Разрешить поиск, чтение, открытие и локальные вопросы по файлам в этой папке? "
+                "Запись и Корзина включаются отдельно в окне операций.",
+                "Allow searching, reading, opening and local AI questions in this folder? "
+                "Write and Recycle Bin access are enabled separately in File Operations.",
+            ),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        self.file_root_sequence += 1
         try:
-            workspace = FileWorkspace(Path(selected))
+            grant = FileWorkspaceGrant.from_selection(
+                f"Папка {self.file_root_sequence}", Path(selected),
+                ("search", "read", "open", "ask", "write", "trash"),
+            )
+            grants = [item for item in self.file_grants if item.seconds_remaining]
+            grants.append(grant)
+            workspace = FileWorkspaceGroup(grants)
         except Exception as exc:
             QMessageBox.warning(self, "Astra · файлы", str(exc))
             return
-        self.close_workspace()
-        self.workspace = workspace
-        self.transactions = FileTransactions(workspace, audit=record_action)
-        self.voice_files.set_workspace(workspace)
-        self.workspace_label.setText(str(workspace.root))
+        self.set_workspace_group(grants, workspace)
+        record_action("files.grant", "succeeded")
         self.search_files()
 
-    def close_workspace(self):
+    def set_workspace_group(self, grants, workspace):
         self.file_search_generation += 1
-        self.voice_files.set_workspace(None)
         if self.transactions is not None:
-            self.transactions.grant_write(False)
-            self.transactions.grant_trash(False)
-        self.workspace = None
-        self.transactions = None
+            self.transactions.close()
+        self.file_grants = grants
+        self.workspace = workspace
+        self.transactions = FileWorkspaceGroupTransactions(workspace, audit=record_action) if workspace else None
+        self.voice_files.set_workspace(workspace)
         self.files_list.clear()
-        self.workspace_label.setText("Папка не выбрана")
-        self.files_status.setText("Доступ к папке отозван")
+        self.refresh_workspace_roots()
+
+    def close_workspace(self):
+        for grant in self.file_grants:
+            grant.revoke()
+            record_action("files.revoke", "succeeded")
+        self.set_workspace_group([], None)
+        self.files_status.setText(permission_text("Доступ к папкам отозван", "Folder access revoked"))
+
+    def revoke_selected_root(self):
+        item = self.file_roots.currentItem()
+        if item is None:
+            return
+        alias = item.data(Qt.UserRole)
+        grants = []
+        for grant in self.file_grants:
+            if grant.alias == alias:
+                grant.revoke()
+                record_action("files.revoke", "succeeded")
+            elif grant.seconds_remaining:
+                grants.append(grant)
+        try:
+            workspace = FileWorkspaceGroup(grants) if grants else None
+        except ValueError:
+            self.close_workspace()
+            return
+        self.set_workspace_group(grants, workspace)
+        self.files_status.setText(permission_text("Доступ к выбранной папке отозван", "Selected folder access revoked"))
+        self.search_files()
+
+    def refresh_workspace_roots(self):
+        grants = [grant for grant in self.file_grants if grant.seconds_remaining]
+        if len(grants) != len(self.file_grants):
+            try:
+                workspace = FileWorkspaceGroup(grants) if grants else None
+            except ValueError:
+                # If a remaining root has changed on disk, invalidate the group.
+                self.close_workspace()
+                return
+            self.set_workspace_group(grants, workspace)
+            self.search_files()
+            return
+        selected = self.file_roots.currentItem()
+        alias = selected.data(Qt.UserRole) if selected else None
+        rows = []
+        for grant in self.file_grants:
+            seconds = grant.seconds_remaining
+            remaining = f"{seconds // 60:02d}:{seconds % 60:02d}" if seconds else permission_text("Доступ истёк", "Access expired")
+            operations = permission_text("поиск, чтение, открытие, локальный ИИ", "search, read, open, local AI")
+            rows.append((grant.alias, f"{grant.alias} · {grant.workspace.root} · {remaining} · {operations}"))
+        if [self.file_roots.item(i).text() for i in range(self.file_roots.count())] != [text for _, text in rows]:
+            self.file_roots.clear()
+            for key, text in rows:
+                item = QListWidgetItem(text)
+                item.setData(Qt.UserRole, key)
+                self.file_roots.addItem(item)
+                if key == alias:
+                    self.file_roots.setCurrentItem(item)
+        count = sum(bool(grant.seconds_remaining) for grant in self.file_grants)
+        self.workspace_label.setText(permission_text(f"Активных папок: {count}", f"Active folders: {count}"))
 
     def search_files(self):
         if self.workspace is None:
@@ -1113,9 +1301,18 @@ class AstraQtDesktop(QMainWindow):
         if self.workspace is None:
             self.files_status.setText("Сначала выбери папку")
             return
+        if self.file_operations_dialog is not None:
+            self.file_operations_dialog.raise_()
+            self.file_operations_dialog.activateWindow()
+            return
         dialog = FileOperationsDialog(self, self.workspace, self.transactions)
         dialog.setAttribute(Qt.WA_DeleteOnClose)
+        self.file_operations_dialog = dialog
+        dialog.destroyed.connect(self._clear_file_operations_dialog)
         dialog.show()
+
+    def _clear_file_operations_dialog(self):
+        self.file_operations_dialog = None
 
     def open_file_plan(self):
         if self.workspace is None:
@@ -1289,6 +1486,8 @@ class AstraQtDesktop(QMainWindow):
             self.settings_status.setText(str(exc))
             return
         self.profile = profile
+        self.refresh_web_permission()
+        self.refresh_voice_files_permission()
         self.character_draft = {key: dict(value) for key, value in profile.character_profiles.items()}
         self.onboarding_available = False
         if self.onboarding_banner is not None:
@@ -1303,6 +1502,8 @@ class AstraQtDesktop(QMainWindow):
             self.profile = self.store.load()
         except Exception:
             self.profile = AIProfile()
+        self.refresh_web_permission()
+        self.refresh_voice_files_permission()
         self.character_draft = {key: dict(value) for key, value in self.profile.character_profiles.items()}
         self.avatar_choice.setCurrentText(AVATAR_PROFILES[self.profile.avatar_id]["label"])
         self.current_avatar_draft = self.profile.avatar_id
@@ -1525,8 +1726,9 @@ class AstraQtDesktop(QMainWindow):
         self.closing = True
         self.voice_files.set_workspace(None)
         if self.transactions is not None:
-            self.transactions.grant_write(False)
-            self.transactions.grant_trash(False)
+            self.transactions.close()
+        for grant in self.file_grants:
+            grant.revoke()
         if self.preview_session is not None:
             self.preview_session.close()
         if self.character_fullscreen is not None and self.character_fullscreen.isVisible():

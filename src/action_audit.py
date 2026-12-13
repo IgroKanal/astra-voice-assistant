@@ -12,6 +12,7 @@ from src.task_router import ActionType
 ACTIONS = frozenset(item.value for item in ActionType) | frozenset({
     "files.search", "files.read_text", "files.copy", "files.move", "files.rename", "files.create_folder",
     "files.create", "files.replace", "files.trash", "files.undo", "files.recover", "files.execute",
+    "files.grant", "files.revoke", "web.grant", "web.revoke",
 })
 OUTCOMES = frozenset({
     "dispatch_allowed",

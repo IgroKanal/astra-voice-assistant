@@ -44,6 +44,16 @@ class FileWorkspaceGroupTransactions:
         }
         self._pending: dict[str, _PendingGroupPreview] = {}
         self._lock = threading.RLock()
+        self._closed = False
+
+    def close(self) -> None:
+        """Invalidate operation dialogs and their previews when the group changes."""
+        with self._lock:
+            self._closed = True
+            self._clear_pending()
+            for transactions in self._transactions.values():
+                transactions.grant_write(False)
+                transactions.grant_trash(False)
 
     @property
     def writable(self) -> bool:
@@ -65,6 +75,8 @@ class FileWorkspaceGroupTransactions:
             if transactions is None or grant is None:
                 raise WorkspaceDenied("Неизвестное разрешение папки")
             if enabled:
+                if self._closed:
+                    raise WorkspaceDenied("Набор папок изменился. Открой операции заново.")
                 grant.require("write")
             transactions.grant_write(enabled)
             self._discard_root_previews(alias)
@@ -78,6 +90,8 @@ class FileWorkspaceGroupTransactions:
             if transactions is None or grant is None:
                 raise WorkspaceDenied("Неизвестное разрешение папки")
             if enabled:
+                if self._closed:
+                    raise WorkspaceDenied("Набор папок изменился. Открой операции заново.")
                 grant.require("trash")
             transactions.grant_trash(enabled)
             self._discard_root_previews(alias)

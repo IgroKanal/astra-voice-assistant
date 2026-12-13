@@ -431,7 +431,7 @@ class AstraQtDesktop(QMainWindow):
         composer.addWidget(self.entry, 1)
         composer.addWidget(button("Отправить", self.send_text, "primary"))
         self.cancel_response_button = button("Остановить", self.cancel_response, "secondary")
-        self.cancel_response_button.setToolTip("Остановить текущий запрос к ИИ")
+        self.cancel_response_button.setToolTip("Остановить текущий ответ и его озвучивание")
         self.cancel_response_button.setVisible(False)
         composer.addWidget(self.cancel_response_button)
         layout.addLayout(composer)
@@ -878,14 +878,13 @@ class AstraQtDesktop(QMainWindow):
             elif kind in {"status", "state"}:
                 self._set_voice_status(text)
             elif kind == "assistant":
-                self.cancel_response_button.setVisible(False)
                 self.append_message(self.assistant_name, text)
             elif kind == "activity":
-                if text == "thinking:start":
+                if text == "response:start":
                     available = self.bridge.cancel_response_available
                     self.cancel_response_button.setVisible(available)
                     self.cancel_response_button.setEnabled(available)
-                elif text == "thinking:stop":
+                elif text == "response:stop":
                     self.cancel_response_button.setVisible(False)
                     self.cancel_response_button.setEnabled(True)
             elif kind == "transcript":
@@ -905,6 +904,7 @@ class AstraQtDesktop(QMainWindow):
                 self._set_voice_status("Ошибка · микрофон выключен")
                 self.append_message("Система", text)
             elif kind == "exit":
+                self.cancel_response_button.hide()
                 if not self.busy and not self.bridge.running:
                     self._set_voice_status("Остановлена · микрофон выключен")
             elif kind == "output":

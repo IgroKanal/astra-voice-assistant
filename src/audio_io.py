@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import hashlib
 import logging
@@ -7,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -77,6 +79,7 @@ class VoiceIO:
         self._sapi_tts_init_attempted = False
         self._sapi_tts_lock = threading.RLock()
         self._edge_tts_retry_after = 0.0
+        self._response_cancellation_check: Callable[[], bool] | None = None
         self.edge_playback_command: str | None = None
         self.edge_tts_command: str | None = None
         self.tts_cache_dir = self._resolve_tts_cache_dir()
@@ -713,13 +716,31 @@ class VoiceIO:
         except Exception:
             self.logger.debug("Не удалось записать STT diagnostic log", exc_info=True)
 
-    def speak(self, text: str) -> None:
+    def set_response_cancellation_check(
+        self, cancelled: Callable[[], bool] | None
+    ) -> None:
+        """Connect a runtime-owned response cancellation signal to TTS."""
+        if cancelled is not None and not callable(cancelled):
+            raise TypeError("Cancellation check must be callable")
+        self._response_cancellation_check = cancelled
+
+    @staticmethod
+    def _is_cancelled(cancelled: Callable[[], bool] | None) -> bool:
+        if cancelled is None:
+            return False
+        try:
+            return bool(cancelled())
+        except Exception:
+            # A broken cancellation channel must fail closed for playback.
+            return True
+
+    def speak(self, text: str, *, cancelled: Callable[[], bool] | None = None) -> None:
         text = text.strip()
         if not text:
             return
 
         self.publish_response(text)
-        self.speak_audio_only(text)
+        self.speak_audio_only(text, cancelled=cancelled)
 
     def publish_response(self, text: str) -> None:
         """Show one complete assistant answer without starting another TTS pass."""
@@ -730,20 +751,36 @@ class VoiceIO:
             print(f"Астра: {text}")
         self.logger.info("Ответ подготовлен: %s символов", len(text))
 
-    def speak_audio_only(self, text: str, *, manage_state: bool = True) -> bool:
+    def speak_audio_only(
+        self,
+        text: str,
+        *,
+        manage_state: bool = True,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> bool:
         """Speak one bounded answer fragment without duplicating the chat event."""
         text = text.strip()
         if not text or not self.settings.tts_enabled:
+            return False
+        if cancelled is None:
+            cancelled = getattr(self, "_response_cancellation_check", None)
+        if self._is_cancelled(cancelled):
             return False
         if manage_state:
             emit_event("state", "Говорю…")
         emit_activity("speaking", True)
         try:
             if self.settings.tts_engine == "edge":
-                return self._speak_edge(text)
+                if cancelled is None:
+                    return self._speak_edge(text)
+                return self._speak_edge(text, cancelled=cancelled)
             if self.settings.tts_engine == "yandex":
-                return self._speak_yandex(text)
-            return self._speak_sapi(text)
+                if cancelled is None:
+                    return self._speak_yandex(text)
+                return self._speak_yandex(text, cancelled=cancelled)
+            if cancelled is None:
+                return self._speak_sapi(text)
+            return self._speak_sapi(text, cancelled=cancelled)
         finally:
             emit_activity("speaking", False)
             if manage_state:
@@ -777,13 +814,19 @@ class VoiceIO:
             self._log_tts_timing(started, "sapi_private")
             emit_event("state", "Голосовой режим · микрофон включён")
 
-    def _speak_edge(self, text: str) -> bool:
+    def _speak_edge(
+        self, text: str, *, cancelled: Callable[[], bool] | None = None
+    ) -> bool:
         start = time.perf_counter()
         primary_voice, fallback_voice = self._edge_voice_pair()
+        if self._is_cancelled(cancelled):
+            return False
 
         if self.edge_playback_command is None:
             self.logger.error("Edge TTS недоступен: edge-playback не найден.")
-            return self._speak_sapi_fallback(text, start, reason="helper_missing")
+            return self._speak_sapi_fallback(
+                text, start, reason="helper_missing", cancelled=cancelled
+            )
 
         if self.settings.tts_cache_enabled:
             # Dynamic replies use direct playback on a miss. Persisting every
@@ -793,9 +836,17 @@ class VoiceIO:
                 text=text,
                 voice=primary_voice,
             )
-            if cached.is_file() and self._play_cached_audio(cached):
+            played = False
+            if cached.is_file():
+                if cancelled is None:
+                    played = self._play_cached_audio(cached)
+                else:
+                    played = self._play_cached_audio(cached, cancelled=cancelled)
+            if played:
                 self._log_tts_timing(start, "cache")
                 return True
+            if self._is_cancelled(cancelled):
+                return False
             self.logger.debug("TTS cache miss: using direct playback to avoid synthesis wait")
 
         retry_after = getattr(self, "_edge_tts_retry_after", 0.0)
@@ -804,7 +855,9 @@ class VoiceIO:
             self.logger.info(
                 "Edge TTS временно пропущен после недавнего сбоя; локальный резервный голос"
             )
-            return self._speak_sapi_fallback(text, start, reason="cooldown")
+            return self._speak_sapi_fallback(
+                text, start, reason="cooldown", cancelled=cancelled
+            )
 
         playback_timeout = min(
             60.0,
@@ -816,10 +869,13 @@ class VoiceIO:
             text,
             primary_voice,
             timeout_seconds=primary_budget,
+            **({"cancelled": cancelled} if cancelled is not None else {}),
         ):
             self._edge_tts_retry_after = 0.0
             self._log_tts_timing(start, "direct")
             return True
+        if self._is_cancelled(cancelled):
+            return False
 
         if fallback_voice and fallback_voice != primary_voice:
             self.logger.warning(
@@ -831,29 +887,41 @@ class VoiceIO:
                 text,
                 fallback_voice,
                 timeout_seconds=fallback_budget,
+                **({"cancelled": cancelled} if cancelled is not None else {}),
             ):
                 self._edge_tts_retry_after = 0.0
                 self._log_tts_timing(start, "direct_fallback_voice")
                 return True
+            if self._is_cancelled(cancelled):
+                return False
 
         self._edge_tts_retry_after = (
             time.monotonic() + self._EDGE_TTS_FAILURE_COOLDOWN_SECONDS
         )
-        if self._speak_sapi_fallback(text, start, reason="edge_failed"):
+        if self._speak_sapi_fallback(
+            text, start, reason="edge_failed", cancelled=cancelled
+        ):
             return True
         self._log_tts_timing(start, "failed")
         print("[TTS ошибка] Не удалось озвучить ответ.")
         return False
 
-    def _speak_yandex(self, text: str) -> bool:
+    def _speak_yandex(
+        self, text: str, *, cancelled: Callable[[], bool] | None = None
+    ) -> bool:
         """Play opt-in Yandex PCM chunks as the v3 REST stream arrives."""
         from src.yandex_speechkit import (
             AUDIO_SAMPLE_RATE_HZ,
+            YandexSpeechKitCancelled,
             YandexSpeechKitClient,
             resolve_russian_voice,
             split_text_for_requests,
         )
 
+        if cancelled is None:
+            cancelled = getattr(self, "_response_cancellation_check", None)
+        if self._is_cancelled(cancelled):
+            return False
         api_key = str(getattr(self.settings, "tts_yandex_api_key", "") or "").strip()
         if not api_key:
             self.logger.warning(
@@ -905,6 +973,8 @@ class VoiceIO:
 
             def play_chunk(pcm: bytes) -> None:
                 nonlocal first_audio_at
+                if self._is_cancelled(cancelled):
+                    raise YandexSpeechKitCancelled("Синтез отменён")
                 if time.monotonic() >= deadline:
                     raise TimeoutError("SpeechKit playback budget exceeded")
                 if first_audio_at is None:
@@ -914,7 +984,20 @@ class VoiceIO:
                             "TTS timing: %.2fs [yandex_first_audio]",
                             first_audio_at - started,
                         )
-                output_stream.write(pcm, exception_on_underflow=False)
+                # Keep each blocking audio write short so the next check can
+                # observe Stop even when a provider returns a large chunk.
+                block_bytes = 2 * (AUDIO_SAMPLE_RATE_HZ // 20)
+                for offset in range(0, len(pcm), block_bytes):
+                    if self._is_cancelled(cancelled):
+                        raise YandexSpeechKitCancelled("Синтез отменён")
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("SpeechKit playback budget exceeded")
+                    output_stream.write(
+                        pcm[offset:offset + block_bytes], exception_on_underflow=False
+                    )
+
+            def synthesis_cancelled() -> bool:
+                return self._is_cancelled(cancelled) or time.monotonic() >= deadline
 
             for phrase in phrases:
                 remaining = deadline - time.monotonic()
@@ -925,10 +1008,14 @@ class VoiceIO:
                     phrase,
                     voice=voice.voice_id,
                     on_audio_chunk=play_chunk,
+                    cancelled=synthesis_cancelled,
                 )
 
             self._log_tts_timing(started, "yandex_speechkit_stream")
             return first_audio_at is not None
+        except YandexSpeechKitCancelled:
+            self.logger.info("Yandex SpeechKit TTS остановлен или исчерпал лимит ожидания")
+            return False
         except Exception as exc:
             # Provider/HTTP error text can contain request content; keep logs
             # limited to exception type and never silently fall back to a
@@ -973,7 +1060,20 @@ class VoiceIO:
             self._init_sapi_tts()
             return self.tts_engine is not None
 
-    def _speak_sapi_fallback(self, text: str, start: float, *, reason: str) -> bool:
+    def _speak_sapi_fallback(
+        self,
+        text: str,
+        start: float,
+        *,
+        reason: str,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> bool:
+        if self._is_cancelled(cancelled):
+            return False
+        # A desktop response uses the SAPI engine on the runtime thread.
+        # A failed early fragment is retried there as part of the final reply.
+        if cancelled is not None and threading.current_thread() is not threading.main_thread():
+            return False
         if not self._ensure_sapi_tts():
             self.logger.warning(
                 "Локальный резервный SAPI-голос недоступен; причина=%s", reason
@@ -982,7 +1082,9 @@ class VoiceIO:
             return False
 
         self.logger.warning("Использую локальный SAPI-голос как резерв; причина=%s", reason)
-        return self._speak_sapi(text)
+        if cancelled is None:
+            return self._speak_sapi(text)
+        return self._speak_sapi(text, cancelled=cancelled)
 
     def _ensure_edge_cached_audio(self, text: str, voice: str) -> Path | None:
         cache_path = self._edge_cache_path(text=text, voice=voice)
@@ -1062,7 +1164,10 @@ class VoiceIO:
         digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()[:24]
         return self.tts_cache_dir / f"{digest}.mp3"
 
-    def _play_cached_audio(self, path: Path) -> bool:
+    def _play_cached_audio(
+        self, path: Path, *, cancelled: Callable[[], bool] | None = None,
+        deadline: float | None = None,
+    ) -> bool:
         """
         Воспроизводит mp3 из кэша через Windows MCI.
 
@@ -1076,10 +1181,28 @@ class VoiceIO:
         opened = False
 
         try:
+            if self._is_cancelled(cancelled) or (deadline is not None and time.monotonic() >= deadline):
+                return False
             self._mci_send(f'open "{path}" type mpegvideo alias {alias}')
             opened = True
-            self._mci_send(f"play {alias} wait")
-            return True
+            if cancelled is None:
+                self._mci_send(f"play {alias} wait")
+                return True
+
+            self._mci_send(f"play {alias}")
+            if deadline is None:
+                deadline = time.monotonic() + min(60.0, max(1.0, self.settings.tts_playback_timeout_seconds))
+            while True:
+                if self._is_cancelled(cancelled) or time.monotonic() >= deadline:
+                    try:
+                        self._mci_send(f"stop {alias}")
+                    except Exception:
+                        self.logger.debug("Не удалось остановить TTS cache через MCI")
+                    return False
+                mode = self._mci_query(f"status {alias} mode").casefold()
+                if mode != "playing":
+                    return mode == "stopped"
+                time.sleep(0.05)
         except Exception as exc:
             self.logger.warning("Не удалось воспроизвести TTS cache через MCI: %s", exc)
             return False
@@ -1101,12 +1224,21 @@ class VoiceIO:
         winmm.mciGetErrorStringW(error_code, buffer, len(buffer))
         raise RuntimeError(f"MCI error {error_code}: {buffer.value}; command={command}")
 
+    def _mci_query(self, command: str) -> str:
+        winmm = ctypes.windll.winmm
+        buffer = ctypes.create_unicode_buffer(128)
+        error_code = winmm.mciSendStringW(command, buffer, len(buffer), None)
+        if error_code != 0:
+            raise RuntimeError(f"MCI query failed with error {int(error_code)}")
+        return buffer.value
+
     def _speak_edge_direct(
         self,
         text: str,
         voice: str,
         *,
         timeout_seconds: float,
+        cancelled: Callable[[], bool] | None = None,
     ) -> bool:
         if self.edge_playback_command is None:
             return False
@@ -1124,6 +1256,11 @@ class VoiceIO:
             "--text",
             text,
         ]
+
+        if self._is_cancelled(cancelled):
+            return False
+        if cancelled is not None:
+            return self._speak_edge_cancellable(text, voice, timeout_seconds, cancelled)
 
         try:
             env = os.environ.copy()
@@ -1155,6 +1292,44 @@ class VoiceIO:
             self.logger.exception("Непредвиденная ошибка Edge TTS")
             return False
 
+    def _speak_edge_cancellable(
+        self, text: str, voice: str, timeout_seconds: float, cancelled: Callable[[], bool]
+    ) -> bool:
+        from edge_tts import Communicate
+
+        deadline = time.monotonic() + timeout_seconds
+
+        async def synthesize(path: Path) -> bool:
+            engine = Communicate(
+                text, voice, rate=self.settings.tts_edge_rate,
+                volume=self.settings.tts_edge_volume, pitch=self.settings.tts_edge_pitch,
+            )
+            task = asyncio.create_task(engine.save(str(path)))
+            try:
+                while not self._is_cancelled(cancelled):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    done, _ = await asyncio.wait({task}, timeout=min(0.05, remaining))
+                    if done:
+                        task.result()
+                        return not self._is_cancelled(cancelled)
+                return False
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="astra-tts-") as directory:
+                path = Path(directory) / "reply.mp3"
+                if not asyncio.run(synthesize(path)):
+                    return False
+                return self._play_cached_audio(path, cancelled=cancelled, deadline=deadline)
+        except Exception as exc:
+            self.logger.warning("Ошибка синтеза Edge TTS (%s)", type(exc).__name__)
+            return False
+
     def _log_tts_timing(self, start: float, mode: str) -> None:
         if not self.settings.tts_log_timing:
             return
@@ -1162,8 +1337,12 @@ class VoiceIO:
         elapsed = time.perf_counter() - start
         self.logger.info("TTS timing: %.2fs [%s]", elapsed, mode)
 
-    def _speak_sapi(self, text: str) -> bool:
+    def _speak_sapi(
+        self, text: str, *, cancelled: Callable[[], bool] | None = None
+    ) -> bool:
         if self.tts_engine is None:
+            return False
+        if self._is_cancelled(cancelled):
             return False
 
         if self._has_cyrillic(text) and not self.tts_has_russian_voice:
@@ -1176,8 +1355,7 @@ class VoiceIO:
 
         started = time.perf_counter()
         try:
-            self._run_sapi(text)
-            return True
+            return self._run_sapi(text, cancelled=cancelled)
         except Exception:
             self.logger.exception("Ошибка SAPI TTS")
             print("[TTS ошибка] Не удалось озвучить ответ, но текст выведен.")
@@ -1185,13 +1363,36 @@ class VoiceIO:
         finally:
             self._log_tts_timing(started, "sapi")
 
-    def _run_sapi(self, text: str) -> None:
+    def _run_sapi(
+        self, text: str, *, cancelled: Callable[[], bool] | None = None
+    ) -> bool:
         lock = getattr(self, "_sapi_tts_lock", None)
         if lock is None:
-            self.tts_engine.say(text)
-            self.tts_engine.runAndWait()
-            return
-
+            lock = threading.RLock()
         with lock:
+            if self._is_cancelled(cancelled):
+                return False
             self.tts_engine.say(text)
-            self.tts_engine.runAndWait()
+            if cancelled is None or not all(
+                callable(getattr(self.tts_engine, name, None))
+                for name in ("startLoop", "iterate", "isBusy", "stop", "endLoop")
+            ):
+                self.tts_engine.runAndWait()
+                return not self._is_cancelled(cancelled)
+
+            loop_started = False
+            deadline = time.monotonic() + min(60.0, max(1.0, self.settings.tts_playback_timeout_seconds))
+            try:
+                self.tts_engine.startLoop(False)
+                loop_started = True
+                while True:
+                    if self._is_cancelled(cancelled) or time.monotonic() >= deadline:
+                        self.tts_engine.stop()
+                        return False
+                    self.tts_engine.iterate()
+                    if not self.tts_engine.isBusy():
+                        return True
+                    time.sleep(0.01)
+            finally:
+                if loop_started:
+                    self.tts_engine.endLoop()

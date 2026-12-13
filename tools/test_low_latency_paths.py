@@ -1,4 +1,5 @@
 from pathlib import Path
+import asyncio
 import json
 import logging
 import time
@@ -790,6 +791,89 @@ class TTSLatencyTests(unittest.TestCase):
 
         voice._speak_edge.assert_called_once_with("Первая фраза.")
         emit.assert_not_called()
+
+    def test_audio_only_playback_is_skipped_when_response_was_cancelled(self):
+        voice = object.__new__(VoiceIO)
+        voice.settings = Settings(tts_enabled=True, tts_engine="edge")
+        voice._response_cancellation_check = lambda: True
+        voice._speak_edge = Mock(return_value=True)
+
+        with patch("src.audio_io.emit_activity") as activity:
+            self.assertFalse(voice.speak_audio_only("Не произносить", manage_state=False))
+
+        voice._speak_edge.assert_not_called()
+        activity.assert_not_called()
+
+    def test_edge_cancellation_cleans_partial_audio_without_starting_playback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            voice = self._voice(Path(temp))
+            cancelled = threading.Event()
+            paths = []
+
+            async def save(path):
+                paths.append(Path(path))
+                paths[0].write_bytes(b"partial")
+                cancelled.set()
+                await asyncio.Event().wait()
+
+            voice._play_cached_audio = Mock()
+            with patch("edge_tts.Communicate", return_value=SimpleNamespace(save=save)):
+                self.assertFalse(
+                    voice._speak_edge_direct(
+                        "Остановить речь",
+                        "ru-RU-SvetlanaNeural",
+                        timeout_seconds=7.5,
+                        cancelled=cancelled.is_set,
+                    )
+                )
+
+        self.assertEqual(len(paths), 1)
+        self.assertFalse(paths[0].parent.exists())
+        voice._play_cached_audio.assert_not_called()
+
+    def test_sapi_event_loop_stops_on_response_cancellation(self):
+        voice = object.__new__(VoiceIO)
+        voice.settings = Settings(tts_enabled=True, tts_engine="sapi")
+        voice.tts_engine = Mock()
+        voice.tts_has_russian_voice = True
+        voice._sapi_tts_lock = threading.RLock()
+        voice._log_tts_timing = Mock()
+        cancelled = Mock(side_effect=[False, False, False, True])
+        voice.tts_engine.isBusy.side_effect = [True]
+
+        with patch("src.audio_io.time.sleep"):
+            self.assertFalse(voice._speak_sapi("A short response", cancelled=cancelled))
+
+        voice.tts_engine.say.assert_called_once_with("A short response")
+        voice.tts_engine.startLoop.assert_called_once_with(False)
+        voice.tts_engine.iterate.assert_called_once_with()
+        voice.tts_engine.stop.assert_called_once_with()
+        voice.tts_engine.endLoop.assert_called_once_with()
+        voice.tts_engine.runAndWait.assert_not_called()
+
+    def test_edge_cancellation_during_cached_playback_stops_without_fallback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "reply.mp3"
+            path.write_bytes(b"fixture")
+            voice = self._voice(Path(temp))
+            voice._edge_cache_path = Mock(return_value=path)
+            voice._mci_send = Mock()
+            cancelled = threading.Event()
+
+            def playing(_command):
+                cancelled.set()
+                return "playing"
+
+            voice._mci_query = Mock(side_effect=playing)
+            voice._speak_edge_direct = Mock()
+            voice._speak_sapi_fallback = Mock()
+            with patch("src.audio_io.time.sleep"):
+                self.assertFalse(voice._speak_edge("Проверка", cancelled=cancelled.is_set))
+
+        self.assertTrue(voice._mci_send.call_args_list[-2].args[0].startswith("stop astra_tts_"))
+        self.assertTrue(voice._mci_send.call_args.args[0].startswith("close astra_tts_"))
+        voice._speak_edge_direct.assert_not_called()
+        voice._speak_sapi_fallback.assert_not_called()
 
     def test_dynamic_cache_miss_streams_directly_without_waiting_for_cache_generation(self):
         with tempfile.TemporaryDirectory() as temp:

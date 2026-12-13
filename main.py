@@ -2166,6 +2166,8 @@ def handle_action(
 
     if action.type == ActionType.ASK_LLM:
         question = action.query or action.text
+        if ctx.cancellation_signal is not None:
+            emit_activity("response", True)
         emit_event("state", "Думаю · локальная модель" if ctx.settings.llm_provider == "ollama" else "Думаю · выбранный ИИ")
         emit_activity("thinking", True)
         spoken_parts = []
@@ -2175,49 +2177,56 @@ def handle_action(
             and callable(ctx.respond_streamed)
         )
         try:
-            cancelled = getattr(ctx.cancellation_signal, "is_set", None)
-            ask_options = {"cancelled": cancelled} if callable(cancelled) else {}
-            if can_stream_speech:
-                cleaner = getattr(ctx.ai_client, "_clean_llm_answer", None)
-                first_sentence = FirstSentenceBuffer(cleaner if callable(cleaner) else None)
+            try:
+                cancelled = getattr(ctx.cancellation_signal, "is_set", None)
+                ask_options = {"cancelled": cancelled} if callable(cancelled) else {}
+                if can_stream_speech:
+                    cleaner = getattr(ctx.ai_client, "_clean_llm_answer", None)
+                    first_sentence = FirstSentenceBuffer(cleaner if callable(cleaner) else None)
 
-                def speak_first_sentence(chunk: str) -> None:
-                    sentence = first_sentence.feed(chunk)
-                    if not sentence:
-                        return
-                    try:
-                        if ctx.speak_partial(sentence):
-                            spoken_parts.append(sentence)
-                    except Exception:
-                        ctx.logger.warning("Early speech failed; final answer will use regular TTS")
+                    def speak_first_sentence(chunk: str) -> None:
+                        sentence = first_sentence.feed(chunk)
+                        if not sentence:
+                            return
+                        try:
+                            if ctx.speak_partial(sentence):
+                                spoken_parts.append(sentence)
+                        except Exception:
+                            ctx.logger.warning("Early speech failed; final answer will use regular TTS")
 
-                result = ctx.ai_client.ask(
-                    question,
-                    on_text_chunk=speak_first_sentence,
-                    **ask_options,
-                )
+                    result = ctx.ai_client.ask(
+                        question,
+                        on_text_chunk=speak_first_sentence,
+                        **ask_options,
+                    )
+                else:
+                    result = ctx.ai_client.ask(question, **ask_options)
+            except Exception as exc:
+                # A provider can fail after early audio has already started. Do not
+                # log the exception message: it may contain the user's question.
+                ctx.logger.warning("AI answer failed unexpectedly (%s)", type(exc).__name__)
+                result = LLMResult(False, "Не удалось получить ответ от ИИ. Попробуй ещё раз.")
+            finally:
+                emit_activity("thinking", False)
+
+            if spoken_parts and callable(ctx.respond_streamed):
+                # An incomplete answer must never be treated as the prefix of
+                # an error message, but its audio must finish or cancel first.
+                prefix = " ".join(spoken_parts) if result.ok else ""
+                ctx.respond_streamed(result.message, prefix)
             else:
-                result = ctx.ai_client.ask(question, **ask_options)
-        except Exception as exc:
-            # A provider can fail after early audio has already started. Do not
-            # log the exception message: it may contain the user's question.
-            ctx.logger.warning("AI answer failed unexpectedly (%s)", type(exc).__name__)
-            result = LLMResult(False, "Не удалось получить ответ от ИИ. Попробуй ещё раз.")
+                ctx.respond(result.message)
         finally:
+            # Keep the signal asserted while early or final TTS is running so
+            # the same Stop click can interrupt both model generation and audio.
             reset = getattr(ctx.cancellation_signal, "reset", None)
             if callable(reset):
                 try:
                     reset()
                 except Exception:
                     ctx.logger.warning("Desktop response cancellation signal could not be reset")
-            emit_activity("thinking", False)
-        if spoken_parts and callable(ctx.respond_streamed):
-            # An incomplete answer must never be treated as the prefix of an
-            # error message, but its audio still needs to finish first.
-            prefix = " ".join(spoken_parts) if result.ok else ""
-            ctx.respond_streamed(result.message, prefix)
-        else:
-            ctx.respond(result.message)
+            if ctx.cancellation_signal is not None:
+                emit_activity("response", False)
         return True
 
     if action.type == ActionType.EMPTY:
@@ -2682,6 +2691,11 @@ def _run_voice_mode_impl(
     file_search_channel = DesktopFileSearchChannel()
     file_search_channel.start_control_reader()
     voice = VoiceIO(settings=settings, logger=logger)
+    response_cancelled = getattr(cancellation_signal, "is_set", None)
+    if callable(response_cancelled):
+        set_cancellation_check = getattr(voice, "set_response_cancellation_check", None)
+        if callable(set_cancellation_check):
+            set_cancellation_check(response_cancelled)
     if voice.microphone is None:
         emit_event("error", "Микрофон недоступен. Выбери текстовый режим.")
         logger.error("Voice runtime stopped: microphone unavailable")
@@ -2778,7 +2792,10 @@ def _run_voice_mode_impl(
         file_read=file_search_channel.read_exact,
         file_question=file_search_channel.ask_file,
         speak_private_local=getattr(voice, "speak_private_local", None),
-        speak_partial=speak_partial if settings.tts_enabled else None,
+        speak_partial=speak_partial if (
+            settings.tts_enabled
+            and (not callable(response_cancelled) or settings.tts_engine in {"edge", "yandex"})
+        ) else None,
         respond_streamed=respond_streamed,
         background_tasks=background_tasks,
         web_answer=lambda query: _voice_web_answer(settings, query),

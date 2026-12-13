@@ -96,15 +96,31 @@ class RuntimeActivityTests(unittest.TestCase):
         ctx, responses, *_ = make_context()
         signal = Signal()
         ai = CancellableAI()
-        ctx = replace(ctx, ai_client=ai, cancellation_signal=signal)
+        response_signal_states = []
+
+        def respond(message):
+            responses.append(message)
+            response_signal_states.append(signal.is_set())
+
+        ctx = replace(
+            ctx,
+            ai_client=ai,
+            cancellation_signal=signal,
+            respond=respond,
+        )
         action = AssistantAction(ActionType.ASK_LLM, query="тест", source="local_parser")
-        with patch("main.emit_activity"), patch.dict(os.environ, {"ASTRA_DESKTOP_EVENTS": "0"}):
+        with patch("main.emit_activity") as activity, patch.dict(os.environ, {"ASTRA_DESKTOP_EVENTS": "0"}):
             self.assertTrue(handle_action(action, ctx))
 
         self.assertTrue(ai.cancelled_at_call)
+        self.assertEqual(response_signal_states, [True])
         self.assertEqual(signal.reset_count, 1)
         self.assertFalse(signal.is_set())
         self.assertEqual(responses, ["Запрос отменён."])
+        self.assertEqual(activity.call_args_list, [
+            call("response", True), call("thinking", True),
+            call("thinking", False), call("response", False),
+        ])
 
     def test_tts_signals_stop_even_if_playback_fails(self):
         voice = object.__new__(VoiceIO)

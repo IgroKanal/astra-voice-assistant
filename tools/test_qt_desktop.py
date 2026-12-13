@@ -116,16 +116,18 @@ class QtDesktopTests(unittest.TestCase):
         self.window.append_message("Ты", "<b>не HTML</b>")
         self.assertIn("<b>не HTML</b>", self.window.chat.toPlainText())
 
-    def test_stop_response_button_appears_only_while_ai_is_thinking(self):
+    def test_stop_response_button_stays_visible_through_answer_playback(self):
         button = self.window.cancel_response_button
         self.assertTrue(button.isHidden())
-        self.window.bridge.emit("activity", "thinking:start")
+        self.window.bridge.emit("activity", "response:start")
+        self.window.bridge.emit("activity", "thinking:stop")
+        self.window.bridge.emit("assistant", "Ответ уже выведен")
         self.window._poll()
         self.assertFalse(button.isHidden())
         QTest.mouseClick(button, Qt.LeftButton)
         self.assertEqual(self.window.bridge.cancel_calls, 1)
         self.assertFalse(button.isEnabled())
-        self.window.bridge.emit("activity", "thinking:stop")
+        self.window.bridge.emit("activity", "response:stop")
         self.window._poll()
         self.assertTrue(button.isHidden())
         self.assertTrue(button.isEnabled())

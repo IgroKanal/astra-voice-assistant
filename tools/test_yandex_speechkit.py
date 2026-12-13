@@ -261,15 +261,19 @@ class YandexSpeechKitVoiceTests(unittest.TestCase):
         )
         voice.logger = Mock()
         voice._log_tts_timing = Mock()
+        cancellation_check = Mock(return_value=False)
 
         with patch.dict(sys.modules, {"pyaudio": fake_pyaudio}), patch(
             "src.yandex_speechkit.YandexSpeechKitClient", return_value=fake_client
         ):
-            self.assertTrue(voice._speak_yandex("Привет."))
+            self.assertTrue(
+                voice._speak_yandex("Привет.", cancelled=cancellation_check)
+            )
 
         self.assertEqual(writes, [b"\x00\x00\x01\x00"])
         self.assertEqual(fake_audio.options["rate"], AUDIO_SAMPLE_RATE_HZ)
         self.assertEqual(fake_client.stream_synthesize.call_args.kwargs["voice"], "jane")
+        self.assertTrue(callable(fake_client.stream_synthesize.call_args.kwargs["cancelled"]))
         self.assertEqual(fake_client.timeout_seconds, 25.0)
         voice._log_tts_timing.assert_called_once()
 
@@ -280,6 +284,32 @@ class YandexSpeechKitVoiceTests(unittest.TestCase):
         with patch("src.yandex_speechkit.YandexSpeechKitClient") as client:
             self.assertFalse(voice._speak_yandex("Не отправлять."))
         client.assert_not_called()
+
+    def test_voiceio_yandex_stops_between_pcm_writes(self):
+        voice = object.__new__(VoiceIO)
+        voice.settings = Settings(tts_engine="yandex", tts_yandex_api_key="test-key")
+        voice.logger = Mock()
+        stream = Mock()
+        audio = Mock()
+        audio.open.return_value = stream
+        cancelled = Mock(return_value=False)
+        stream.write.side_effect = lambda *_args, **_kwargs: setattr(cancelled, "return_value", True)
+
+        def synthesize(_text, *, on_audio_chunk, **_kwargs):
+            on_audio_chunk(bytes(2 * AUDIO_SAMPLE_RATE_HZ))
+
+        client = Mock()
+        client.stream_synthesize.side_effect = synthesize
+        fake_pyaudio = SimpleNamespace(PyAudio=lambda: audio, paInt16=8)
+        with patch.dict(sys.modules, {"pyaudio": fake_pyaudio}), patch(
+            "src.yandex_speechkit.YandexSpeechKitClient", return_value=client
+        ):
+            self.assertFalse(voice._speak_yandex("Проверка.", cancelled=cancelled))
+
+        stream.write.assert_called_once()
+        stream.close.assert_called_once()
+        audio.terminate.assert_called_once()
+        voice.logger.error.assert_not_called()
 
 
 if __name__ == "__main__":

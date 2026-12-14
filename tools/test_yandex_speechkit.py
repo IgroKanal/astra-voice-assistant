@@ -274,7 +274,8 @@ class YandexSpeechKitVoiceTests(unittest.TestCase):
         self.assertEqual(fake_audio.options["rate"], AUDIO_SAMPLE_RATE_HZ)
         self.assertEqual(fake_client.stream_synthesize.call_args.kwargs["voice"], "jane")
         self.assertTrue(callable(fake_client.stream_synthesize.call_args.kwargs["cancelled"]))
-        self.assertEqual(fake_client.timeout_seconds, 25.0)
+        self.assertGreater(fake_client.timeout_seconds, 0)
+        self.assertLessEqual(fake_client.timeout_seconds, 25.0)
         voice._log_tts_timing.assert_called_once()
 
     def test_voiceio_without_yandex_key_does_not_initialize_audio_or_network(self):

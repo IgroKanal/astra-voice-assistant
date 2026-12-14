@@ -132,21 +132,22 @@ def validate(installer: Path, check_update=None) -> None:
             raise RuntimeError("Runtime did not place logs in per-user LocalAppData")
         if (install_root / "logs").exists():
             raise RuntimeError("Runtime created logs inside the install directory")
-        if check_update is not None:
-            check_update(install_root, env)
-
         uninstaller = install_root / "unins000.exe"
         if not uninstaller.is_file():
             raise RuntimeError("Inno Setup uninstaller is missing")
-        uninstall = run(
-            [
-                str(uninstaller),
-                "/VERYSILENT",
-                "/SUPPRESSMSGBOXES",
-                "/NORESTART",
-            ],
-            env,
-        )
+        try:
+            if check_update is not None:
+                check_update(install_root, env)
+        finally:
+            uninstall = run(
+                [
+                    str(uninstaller),
+                    "/VERYSILENT",
+                    "/SUPPRESSMSGBOXES",
+                    "/NORESTART",
+                ],
+                env,
+            )
         if uninstall.returncode != 0:
             raise RuntimeError(f"Uninstaller failed ({uninstall.returncode}): {uninstall.stderr}")
         if app.exists() or runtime.exists():

@@ -18,6 +18,9 @@ def main():
     installer, portable = map(Path, sys.argv[1:])
 
     def check(root, env):
+        major, minor, patch = map(int, (root / "current").read_text(encoding="utf-8").strip().split("."))
+        working = f"{major}.{minor}.{patch + 1}"
+        rejected = f"{major}.{minor}.{patch + 2}"
         key = Ed25519PrivateKey.generate()
         (root / "trusted-release.pub").write_bytes(key.public_key().public_bytes_raw())
         with tempfile.TemporaryDirectory(dir=root.parent, prefix="astra-channel-") as directory:
@@ -38,16 +41,16 @@ def main():
                 try:
                     args = [str(root / "AstraLaunch.exe"), "--test-channel",
                             f"http://127.0.0.1:{server.server_port}/"]
-                    sign("3.1.1")
+                    sign(working)
                     assert run(args, env).returncode == 0, "Signed update did not activate"
-                    assert (root / "current").read_text().strip() == "3.1.1"
+                    assert (root / "current").read_text().strip() == working
                     with zipfile.ZipFile(archive, "w") as broken:
                         # Exercise the OS launch failure without showing a
                         # PyInstaller dialog about missing dependencies.
                         broken.writestr("broken/Astra.exe", b"invalid Windows executable")
-                    sign("3.1.2")
+                    sign(rejected)
                     assert run(args, env).returncode == 1, "Broken update must fail"
-                    assert (root / "current").read_text().strip() == "3.1.1"
+                    assert (root / "current").read_text().strip() == working
                     print("INSTALLED_UPDATE_PASS: downloaded signed package, activated it, preserved it after launch failure")
                 finally:
                     server.shutdown()

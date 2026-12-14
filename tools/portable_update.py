@@ -1,5 +1,6 @@
 """Apply a signed portable ZIP, or launch the currently selected Astra."""
 import argparse
+from contextlib import contextmanager
 import os
 import re
 from pathlib import Path, PureWindowsPath
@@ -17,6 +18,26 @@ from src.update_activation import activate_candidate
 from src.update_manifest import verify_update
 
 CHANNEL = "https://github.com/IgroKanal/astra-voice-assistant/releases/latest/download/"
+
+
+@contextmanager
+def launcher_lock(root):
+    """Serialize launches during an update. Windows releases the lock on exit."""
+    import msvcrt
+
+    with (root / ".launcher.lock").open("a+b") as lock:
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if exc.errno != 13:
+                raise
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def fetch_asset(name, limit, destination=None, *, channel=CHANNEL):
@@ -134,7 +155,13 @@ def apply(root, archive, payload, signature, key, installed_version, health_chec
         staged = unpacked / roots.pop()
         destination = root / version
         staged.rename(destination)
-        return activate_candidate(root, version, health_check)
+        def candidate_ready(exe):
+            try:
+                return health_check(exe)
+            except OSError:
+                return False
+
+        return activate_candidate(root, version, candidate_ready)
 
 
 def main():
@@ -144,6 +171,13 @@ def main():
     parser.add_argument("--test-channel", help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
+    with launcher_lock(root) as acquired:
+        if not acquired:
+            return 0 if not (args.archive or args.test_channel) else 1
+        return dispatch(root, args, parser)
+
+
+def dispatch(root, args, parser):
     if args.test_channel:
         if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}/", args.test_channel):
             parser.error("Test channel must be on IPv4 loopback")

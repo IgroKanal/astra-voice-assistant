@@ -125,5 +125,5 @@ jobs:
           $installerLine = $installerOutput | Where-Object { $_ -like 'ASTRA_INSTALLER=*' } | Select-Object -Last 1
           if (-not $installerLine) { throw 'Build did not report ASTRA_INSTALLER' }
           $installerPath = $installerLine.Substring('ASTRA_INSTALLER='.Length)
-          & .\.venv\Scripts\python.exe tools\validate_installer.py $installerPath
-          if ($LASTEXITCODE -ne 0) { throw 'Installer integration validation failed' }
+          & .\.venv\Scripts\python.exe tools\check_installed_update.py $installerPath $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Installer and signed update integration validation failed' }

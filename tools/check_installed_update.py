@@ -42,7 +42,9 @@ def main():
                     assert run(args, env).returncode == 0, "Signed update did not activate"
                     assert (root / "current").read_text().strip() == "3.1.1"
                     with zipfile.ZipFile(archive, "w") as broken:
-                        broken.write(root / "3.1.1" / "Astra.exe", "broken/Astra.exe")
+                        # Exercise the OS launch failure without showing a
+                        # PyInstaller dialog about missing dependencies.
+                        broken.writestr("broken/Astra.exe", b"invalid Windows executable")
                     sign("3.1.2")
                     assert run(args, env).returncode == 1, "Broken update must fail"
                     assert (root / "current").read_text().strip() == "3.1.1"

@@ -22,7 +22,7 @@ SolidCompression=yes
 WizardStyle=modern
 SetupLogging=no
 UninstallDisplayName=Astra Voice Assistant
-UninstallDisplayIcon={app}\Astra.exe
+UninstallDisplayIcon={app}\{#AstraVersion}\Astra.exe
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 VersionInfoCompany=Astra Voice Assistant
@@ -47,14 +47,19 @@ english.LaunchAstra=Launch Astra Voice Assistant
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#PreviewDir}\*"; DestDir: "{app}"; Excludes: "logs\*,*.log,*.tmp"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PreviewDir}\*"; DestDir: "{app}\{#AstraVersion}"; Excludes: "logs\*,*.log,*.tmp"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#LauncherDir}\AstraLaunch.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#LauncherDir}\current"; DestDir: "{app}"; Flags: onlyifdoesntexist
+#ifdef TrustedKey
+Source: "{#TrustedKey}"; DestDir: "{app}"; DestName: "trusted-release.pub"; Flags: ignoreversion
+#endif
 
 [Icons]
-Name: "{autoprograms}\Astra Voice Assistant"; Filename: "{app}\Astra.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\Astra Voice Assistant"; Filename: "{app}\Astra.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\Astra Voice Assistant"; Filename: "{app}\AstraLaunch.exe"; WorkingDir: "{app}"; IconFilename: "{app}\{#AstraVersion}\Astra.exe"
+Name: "{autodesktop}\Astra Voice Assistant"; Filename: "{app}\AstraLaunch.exe"; WorkingDir: "{app}"; Tasks: desktopicon; IconFilename: "{app}\{#AstraVersion}\Astra.exe"
 
 [Run]
-Filename: "{app}\Astra.exe"; Description: "{cm:LaunchAstra}"; WorkingDir: "{app}"; Flags: postinstall skipifsilent nowait
+Filename: "{app}\AstraLaunch.exe"; Description: "{cm:LaunchAstra}"; WorkingDir: "{app}"; Flags: postinstall skipifsilent nowait
 
 ; User data lives in %LOCALAPPDATA%\AstraVoiceAssistant and is deliberately
 ; absent from [UninstallDelete], so uninstall never removes settings, memory,

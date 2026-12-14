@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -79,7 +80,23 @@ def compile_installer(source_dir: Path, output_dir: Path, iscc: Path | None = No
     paths = resolve_build_paths(ROOT)
     paths.temp_root.mkdir(parents=True, exist_ok=True)
     with using_temp_directory(paths.temp_root):
-        subprocess.run(args, check=True, cwd=ROOT)
+        with tempfile.TemporaryDirectory(prefix="astra-launcher-build-", dir=paths.temp_root) as folder:
+            stage = Path(folder)
+            subprocess.run([
+                sys.executable, "-m", "PyInstaller", "--onefile", "--windowed",
+                "--name", "AstraLaunch", "--distpath", str(stage), "--workpath",
+                str(stage / "work"), "--specpath", str(stage), "--paths", str(ROOT),
+                str(ROOT / "tools" / "portable_update.py"),
+            ], check=True, cwd=ROOT)
+            (stage / "current").write_text(version + "\n", encoding="utf-8")
+            args.insert(1, f"/DLauncherDir={stage}")
+            key = os.environ.get("ASTRA_RELEASE_PUBLIC_KEY")
+            if key:
+                public_key = Path(key).resolve(strict=True)
+                if public_key.stat().st_size != 32:
+                    raise ValueError("Expected a raw 32-byte Ed25519 public key")
+                args.insert(1, f"/DTrustedKey={public_key}")
+            subprocess.run(args, check=True, cwd=ROOT)
     installer = output / f"Astra-Setup-{version}.exe"
     if not installer.is_file() or installer.stat().st_size < 1024 * 1024:
         raise RuntimeError("ISCC returned successfully but the installer is missing or incomplete")

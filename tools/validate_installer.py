@@ -36,7 +36,7 @@ def run(
     )
 
 
-def validate(installer: Path) -> None:
+def validate(installer: Path, check_update=None) -> None:
     installer = installer.resolve(strict=True)
     paths = resolve_build_paths(installer.parent)
     paths.temp_root.mkdir(parents=True, exist_ok=True)
@@ -72,8 +72,13 @@ def validate(installer: Path) -> None:
         if setup.returncode != 0:
             raise RuntimeError(f"Installer failed ({setup.returncode}): {setup.stderr}")
 
-        runtime = install_root / "runtime" / "AstraRuntime" / "AstraRuntime.exe"
-        app = install_root / "Astra.exe"
+        from src.version import PRODUCT_VERSION
+        version_root = install_root / PRODUCT_VERSION
+        runtime = version_root / "runtime" / "AstraRuntime" / "AstraRuntime.exe"
+        app = version_root / "Astra.exe"
+        launcher = install_root / "AstraLaunch.exe"
+        if not launcher.is_file() or (install_root / "current").read_text(encoding="utf-8").strip() != PRODUCT_VERSION:
+            raise RuntimeError("Installer did not initialize the update launcher")
         if not app.is_file() or not runtime.is_file():
             raise RuntimeError("Installer did not place the desktop/runtime executables")
         edge_tts = runtime.parent / "edge-tts.exe"
@@ -87,10 +92,10 @@ def validate(installer: Path) -> None:
             raise RuntimeError("Installed Edge TTS helper failed its local version check")
         if playback_help.returncode != 0 or "Speak text" not in playback_help.stdout + playback_help.stderr:
             raise RuntimeError("Installed Edge playback helper failed its local help check")
-        if not (install_root / "third_party_licenses" / "edge-tts-LICENSE.txt").is_file():
+        if not (version_root / "third_party_licenses" / "edge-tts-LICENSE.txt").is_file():
             raise RuntimeError("Installer did not place the bundled Edge TTS license")
         for name in ("Qt-LGPL-3.0-only.txt", "Qt-GPL-3.0-only.txt"):
-            if not (install_root / "third_party_licenses" / name).is_file():
+            if not (version_root / "third_party_licenses" / name).is_file():
                 raise RuntimeError("Installer did not place the bundled Qt license: " + name)
 
         runtime_env = dict(
@@ -107,7 +112,7 @@ def validate(installer: Path) -> None:
             [str(runtime), "--text"],
             env=runtime_env,
             timeout=60,
-            cwd=install_root,
+            cwd=version_root,
             input_data="Астра, сколько времени\nАстра, начни новый диалог\nда\nАстра, стоп\n",
         )
         if (
@@ -127,6 +132,8 @@ def validate(installer: Path) -> None:
             raise RuntimeError("Runtime did not place logs in per-user LocalAppData")
         if (install_root / "logs").exists():
             raise RuntimeError("Runtime created logs inside the install directory")
+        if check_update is not None:
+            check_update(install_root, env)
 
         uninstaller = install_root / "unins000.exe"
         if not uninstaller.is_file():

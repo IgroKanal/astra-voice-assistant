@@ -639,7 +639,7 @@ class AstraQtDesktop(QMainWindow):
         self.provider_choice.addItems(self.provider_labels.values())
         self.provider_choice.setCurrentText(self.provider_labels[self.profile.provider])
         self.model_edit = QLineEdit(self.profile.model)
-        self.model_edit.setPlaceholderText("Например: qwen3:4b")
+        self.model_edit.setPlaceholderText(permission_text("Например: qwen3:4b", "Example: qwen3:4b"))
         ai_form.addWidget(label("Режим", "muted"), 2, 0)
         ai_form.addWidget(self.provider_choice, 2, 1)
         ai_form.addWidget(label("Модель", "muted"), 3, 0)
@@ -650,7 +650,7 @@ class AstraQtDesktop(QMainWindow):
         self.endpoint_edit.setPlaceholderText("http://127.0.0.1:11434")
         self.key_edit = QLineEdit(self.profile.api_key)
         self.key_edit.setEchoMode(QLineEdit.Password)
-        self.key_edit.setPlaceholderText("Ключ не сохраняется в репозиторий")
+        self.key_edit.setPlaceholderText(ui("Ключ не сохраняется в репозиторий"))
         advanced_form.addWidget(label("Endpoint", "muted"), 0, 0)
         advanced_form.addWidget(self.endpoint_edit, 0, 1)
         advanced_form.addWidget(label("API-ключ", "muted"), 1, 0)
@@ -1274,9 +1274,12 @@ class AstraQtDesktop(QMainWindow):
             self.files_status.setText(result)
         elif result:
             self.files_list.addItems(result)
-            self.files_status.setText(f"Найдено: {len(result)} · двойной щелчок открывает просмотр")
+            self.files_status.setText(permission_text(
+                f"Найдено: {len(result)} · двойной щелчок открывает просмотр",
+                f"Found: {len(result)} · double-click to preview",
+            ))
         else:
-            self.files_status.setText("Файлы не найдены")
+            self.files_status.setText(ui("Файлы не найдены"))
 
     def selected_files(self):
         return [item.text() for item in self.files_list.selectedItems()]
@@ -1284,12 +1287,12 @@ class AstraQtDesktop(QMainWindow):
     def open_selected_file(self):
         selected = self.selected_files()
         if self.workspace is None or not selected:
-            self.files_status.setText("Выбери файл в списке")
+            self.files_status.setText(permission_text("Выбери файл в списке", "Select a file from the list"))
             return
         workspace = self.workspace
         relative = selected[0]
         generation = self.file_search_generation
-        self.files_status.setText("Безопасное локальное чтение…")
+        self.files_status.setText(ui("Безопасное локальное чтение…"))
         def work():
             try:
                 value = workspace.preview_image(relative) if Path(relative).suffix.casefold() in workspace.IMAGE_SUFFIXES else workspace.read_text(relative, deadline=time.monotonic() + 15)
@@ -1308,11 +1311,11 @@ class AstraQtDesktop(QMainWindow):
         dialog = FilePreviewDialog(self, relative, value)
         dialog.setAttribute(Qt.WA_DeleteOnClose)
         dialog.show()
-        self.files_status.setText("Локальный preview открыт")
+        self.files_status.setText(ui("Локальный preview открыт"))
 
     def open_file_operations(self):
         if self.workspace is None:
-            self.files_status.setText("Сначала выбери папку")
+            self.files_status.setText(permission_text("Сначала выбери папку", "Select a folder first"))
             return
         if self.file_operations_dialog is not None:
             self.file_operations_dialog.raise_()
@@ -1329,7 +1332,7 @@ class AstraQtDesktop(QMainWindow):
 
     def open_file_plan(self):
         if self.workspace is None:
-            self.files_status.setText("Сначала выбери папку")
+            self.files_status.setText(permission_text("Сначала выбери папку", "Select a folder first"))
             return
         dialog = FilePlanDialog(self, self.workspace, self.transactions)
         dialog.setAttribute(Qt.WA_DeleteOnClose)
@@ -1338,10 +1341,10 @@ class AstraQtDesktop(QMainWindow):
     def ask_selected_files(self):
         selected = self.selected_files()
         if self.workspace is None or not selected:
-            self.files_status.setText("Выбери от одного до пяти файлов")
+            self.files_status.setText(permission_text("Выбери от одного до пяти файлов", "Select one to five files"))
             return
         if len(selected) > 5:
-            self.files_status.setText("Для одного локального вопроса выбери не больше пяти файлов")
+            self.files_status.setText(permission_text("Для одного локального вопроса выбери не больше пяти файлов", "Select up to five files for a local question"))
             return
         try:
             dialog = FileQuestionDialog(self, self.workspace, tuple(selected))
@@ -1355,13 +1358,16 @@ class AstraQtDesktop(QMainWindow):
         try:
             rows = self.memory.search(self.memory_query.text())
         except Exception:
-            self.memory_status.setText("Не удалось расшифровать память этой учётной записью Windows")
+            self.memory_status.setText(permission_text("Не удалось расшифровать память этой учётной записью Windows", "This Windows account could not decrypt saved memory"))
             return
         for item in rows:
             row = QListWidgetItem(f"{item.title}\n{item.text}")
             row.setData(Qt.UserRole, item.id)
             self.memory_list.addItem(row)
-        self.memory_status.setText(f"Найдено записей: {len(rows)}. Пароли и API-ключи здесь не храни.")
+        self.memory_status.setText(permission_text(
+            f"Найдено записей: {len(rows)}. Пароли и API-ключи здесь не храни.",
+            f"Notes found: {len(rows)}. Keep passwords and API keys out of notes.",
+        ))
 
     def add_memory(self):
         if self.memory_title.text().strip() and self.memory_text.text().strip():
@@ -1462,7 +1468,7 @@ class AstraQtDesktop(QMainWindow):
         if self.desktop_character is not None:
             self.desktop_character.stage.reload(portraits / avatar["asset"], display_name, speaking_path=portraits / avatar["speaking_asset"])
             self.desktop_character.stage.set_state(status)
-        self.settings_status.setText("Образ обновлён для предпросмотра. Нажми «Сохранить», чтобы закрепить.")
+        self.settings_status.setText(permission_text("Образ обновлён для предпросмотра. Нажми «Сохранить», чтобы закрепить.", "Character preview updated. Save to keep it."))
 
     def _select_voice(self, voice_id):
         selected = next((name for name, value in self.voice_map.items() if value == voice_id), None)
@@ -1537,7 +1543,7 @@ class AstraQtDesktop(QMainWindow):
         self.memory_enabled.setChecked(self.profile.memory_enabled)
         self.ai_advanced_visible = self.profile.provider in {"ollama", "gemini", "compatible"}
         self.ai_advanced.setVisible(self.ai_advanced_visible)
-        self.ai_toggle_button.setText("Скрыть подключение" if self.ai_advanced_visible else "Показать подключение")
+        self.ai_toggle_button.setText(ui("Скрыть подключение" if self.ai_advanced_visible else "Показать подключение"))
         self.scale_choice.setCurrentIndex((100, 110, 125, 150).index(self.profile.ui_scale))
         self.reduced_motion.setChecked(self.profile.reduced_motion)
         self.voice_rate.setValue(self.profile.voice_rate)
@@ -1550,13 +1556,13 @@ class AstraQtDesktop(QMainWindow):
         self.microphone_choice.setCurrentText(microphone or "Системный выбор Windows")
         for scope, check in self.scope_checks.items():
             check.setChecked(scope in self.profile.allowed_scopes)
-        self.settings_status.setText("Несохранённые значения сброшены.")
+        self.settings_status.setText(permission_text("Несохранённые значения сброшены.", "Unsaved changes were discarded."))
 
     def discover_audio(self):
         if self.audio_busy:
             return
         self.audio_busy = True
-        self.settings_status.setText("Локальное обнаружение устройств и голосов Windows…")
+        self.settings_status.setText(permission_text("Локальное обнаружение устройств и голосов Windows…", "Detecting local Windows devices and voices…"))
         def work():
             try:
                 import speech_recognition as sr
@@ -1591,7 +1597,11 @@ class AstraQtDesktop(QMainWindow):
             self.voice_choice.clear()
             self.voice_choice.addItems(self.voice_map)
             self._select_voice(current_voice)
-        self.settings_status.setText("Локальные устройства и голоса обновлены" if microphones is not None and voices is not None else "Часть аудиоустройств недоступна; сохранённый выбор не сброшен")
+        self.settings_status.setText(
+            permission_text("Локальные устройства и голоса обновлены", "Local devices and voices refreshed")
+            if microphones is not None and voices is not None else
+            permission_text("Часть аудиоустройств недоступна; сохранённый выбор не сброшен", "Some audio devices are unavailable. Your saved selection is unchanged.")
+        )
 
     def preview_voice(self):
         if self.audio_busy:
@@ -1602,7 +1612,7 @@ class AstraQtDesktop(QMainWindow):
             self.settings_status.setText(str(exc))
             return
         self.audio_busy = True
-        self.settings_status.setText("Локальное прослушивание выбранного голоса…")
+        self.settings_status.setText(permission_text("Локальное прослушивание выбранного голоса…", "Previewing the selected voice locally…"))
         def work():
             try:
                 import pyttsx3
@@ -1637,7 +1647,7 @@ class AstraQtDesktop(QMainWindow):
         except Exception as exc:
             self.settings_status.setText(str(exc))
             return
-        self.settings_status.setText("Создаю зашифрованную копию профиля…")
+        self.settings_status.setText(permission_text("Создаю зашифрованную копию профиля…", "Creating an encrypted profile backup…"))
         def work():
             try:
                 export_profile(Path(chosen), snapshot, passphrase)
@@ -1653,7 +1663,7 @@ class AstraQtDesktop(QMainWindow):
         passphrase = self._passphrase("Импорт профиля")
         if passphrase is None:
             return
-        self.settings_status.setText("Проверяю и расшифровываю профиль…")
+        self.settings_status.setText(permission_text("Проверяю и расшифровываю профиль…", "Checking and decrypting the profile…"))
         def work():
             try:
                 restored = import_profile(Path(chosen), passphrase)
@@ -1670,7 +1680,7 @@ class AstraQtDesktop(QMainWindow):
         restored = value
         summary = (f"Импортировать профиль {restored.assistant_name or 'Astra'}?\n\nПровайдер: {restored.provider}\nМодель: {restored.model}\nРазрешений: {len(restored.allowed_scopes)}\n\nТекущий профиль будет заменён. Память и напоминания останутся без изменений. Микрофон нужно проверить на этом компьютере.")
         if QMessageBox.question(self, "Подтверждение импорта профиля", summary) != QMessageBox.Yes:
-            self.settings_status.setText("Импорт отменён; текущий профиль не изменён")
+            self.settings_status.setText(permission_text("Импорт отменён; текущий профиль не изменён", "Import canceled. Your profile is unchanged."))
             return
         try:
             self.store.save(restored)
@@ -1680,7 +1690,7 @@ class AstraQtDesktop(QMainWindow):
         self.profile = restored
         self.reset_settings()
         self._load_character()
-        self.settings_status.setText("Профиль импортирован. Runtime перезапущен в текстовом режиме.")
+        self.settings_status.setText(permission_text("Профиль импортирован. Runtime перезапущен в текстовом режиме.", "Profile imported. Astra restarted in text mode."))
         self.switch_mode("text")
 
     def _ensure_tray(self):

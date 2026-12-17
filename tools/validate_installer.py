@@ -1,6 +1,7 @@
 """Install, launch the local runtime, and uninstall without losing user data."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -88,7 +89,9 @@ def validate(installer: Path, check_update=None) -> None:
         helper_env = dict(env, PATH=str(runtime.parent) + os.pathsep + os.environ.get("PATH", ""))
         tts_version = run([str(edge_tts), "--version"], helper_env, timeout=20)
         playback_help = run([str(edge_playback), "--help"], helper_env, timeout=20)
-        if tts_version.returncode != 0 or not tts_version.stdout.strip().startswith("edge-tts 7.3."):
+        manifest = json.loads((version_root / "build_manifest.json").read_text(encoding="utf-8"))
+        expected_version = "edge-tts " + manifest["bundled_dependencies"]["edge-tts"]
+        if tts_version.returncode != 0 or tts_version.stdout.strip() != expected_version:
             raise RuntimeError("Installed Edge TTS helper failed its local version check")
         if playback_help.returncode != 0 or "Speak text" not in playback_help.stdout + playback_help.stderr:
             raise RuntimeError("Installed Edge playback helper failed its local help check")

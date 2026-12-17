@@ -99,7 +99,7 @@ def build() -> Path:
     edge_env = {**pyinstaller_env, "PATH": str(runtime_dir) + os.pathsep + pyinstaller_env.get("PATH", "")}
     edge_version = subprocess.run([str(runtime_dir / "edge-tts.exe"), "--version"], env=edge_env, capture_output=True, text=True, timeout=20)
     playback_help = subprocess.run([str(runtime_dir / "edge-playback.exe"), "--help"], env=edge_env, capture_output=True, text=True, timeout=20)
-    if edge_version.returncode != 0 or not edge_version.stdout.strip().startswith("edge-tts 7.3."):
+    if edge_version.returncode != 0 or not (edge_version.stdout.strip() == "edge-tts " + edge_tts_version):
         raise RuntimeError("Bundled edge-tts executable failed its local version check")
     if playback_help.returncode != 0 or "Speak text" not in (playback_help.stdout + playback_help.stderr):
         raise RuntimeError("Bundled edge-playback executable failed its local help check")

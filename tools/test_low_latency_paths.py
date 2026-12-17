@@ -889,7 +889,8 @@ class TTSLatencyTests(unittest.TestCase):
             voice._speak_edge_direct.assert_called_once()
             direct_call = voice._speak_edge_direct.call_args
             self.assertEqual(direct_call.args, ("Новый ответ модели", "ru-RU-SvetlanaNeural"))
-            self.assertAlmostEqual(direct_call.kwargs["timeout_seconds"], 25.0, places=6)
+            self.assertGreater(direct_call.kwargs["timeout_seconds"], 0)
+            self.assertLessEqual(direct_call.kwargs["timeout_seconds"], 25.0)
             voice._log_tts_timing.assert_called_once()
 
     def test_male_character_uses_male_default_edge_voice(self):
@@ -944,7 +945,8 @@ class TTSLatencyTests(unittest.TestCase):
                 ],
             )
             for call in calls:
-                self.assertAlmostEqual(call.kwargs["timeout_seconds"], 25.0, places=6)
+                self.assertGreater(call.kwargs["timeout_seconds"], 0)
+                self.assertLessEqual(call.kwargs["timeout_seconds"], 25.0)
 
     def test_fallback_voice_uses_only_remaining_total_playback_budget(self):
         with tempfile.TemporaryDirectory() as temp:

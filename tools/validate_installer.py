@@ -37,6 +37,24 @@ def run(
     )
 
 
+def start_menu_shortcut(launcher: Path) -> Path:
+    from win32com.client import Dispatch
+
+    shell = Dispatch("WScript.Shell")
+    programs = Path(shell.SpecialFolders("Programs"))
+    path = programs / "Astra Voice Assistant.lnk"
+    if not path.is_file():
+        raise RuntimeError("Installer did not create the Start menu shortcut")
+    shortcut = shell.CreateShortcut(str(path))
+    if (
+        Path(shortcut.TargetPath) != launcher
+        or Path(shortcut.WorkingDirectory) != launcher.parent
+        or shortcut.Arguments
+    ):
+        raise RuntimeError("Start menu shortcut does not target the installed launcher")
+    return path
+
+
 def validate(installer: Path, check_update=None) -> None:
     installer = installer.resolve(strict=True)
     paths = resolve_build_paths(installer.parent)
@@ -59,13 +77,15 @@ def validate(installer: Path, check_update=None) -> None:
             TMPDIR=str(paths.temp_root),
         )
 
+        # Only exercise real shell shortcuts on the disposable hosted runner.
+        check_shortcut = os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
         setup = run(
             [
                 str(installer),
                 "/VERYSILENT",
                 "/SUPPRESSMSGBOXES",
                 "/NORESTART",
-                "/NOICONS",
+                *([] if check_shortcut else ["/NOICONS"]),
                 f"/DIR={install_root}",
             ],
             env,
@@ -73,72 +93,75 @@ def validate(installer: Path, check_update=None) -> None:
         if setup.returncode != 0:
             raise RuntimeError(f"Installer failed ({setup.returncode}): {setup.stderr}")
 
-        from src.version import PRODUCT_VERSION
-        version_root = install_root / PRODUCT_VERSION
-        runtime = version_root / "runtime" / "AstraRuntime" / "AstraRuntime.exe"
-        app = version_root / "Astra.exe"
-        launcher = install_root / "AstraLaunch.exe"
-        if not launcher.is_file() or (install_root / "current").read_text(encoding="utf-8").strip() != PRODUCT_VERSION:
-            raise RuntimeError("Installer did not initialize the update launcher")
-        if not app.is_file() or not runtime.is_file():
-            raise RuntimeError("Installer did not place the desktop/runtime executables")
-        edge_tts = runtime.parent / "edge-tts.exe"
-        edge_playback = runtime.parent / "edge-playback.exe"
-        if not edge_tts.is_file() or not edge_playback.is_file():
-            raise RuntimeError("Installer did not place the portable Edge TTS helpers")
-        helper_env = dict(env, PATH=str(runtime.parent) + os.pathsep + os.environ.get("PATH", ""))
-        tts_version = run([str(edge_tts), "--version"], helper_env, timeout=20)
-        playback_help = run([str(edge_playback), "--help"], helper_env, timeout=20)
-        manifest = json.loads((version_root / "build_manifest.json").read_text(encoding="utf-8"))
-        expected_version = "edge-tts " + manifest["bundled_dependencies"]["edge-tts"]
-        if tts_version.returncode != 0 or tts_version.stdout.strip() != expected_version:
-            raise RuntimeError("Installed Edge TTS helper failed its local version check")
-        if playback_help.returncode != 0 or "Speak text" not in playback_help.stdout + playback_help.stderr:
-            raise RuntimeError("Installed Edge playback helper failed its local help check")
-        if not (version_root / "third_party_licenses" / "edge-tts-LICENSE.txt").is_file():
-            raise RuntimeError("Installer did not place the bundled Edge TTS license")
-        for name in ("Qt-LGPL-3.0-only.txt", "Qt-GPL-3.0-only.txt"):
-            if not (version_root / "third_party_licenses" / name).is_file():
-                raise RuntimeError("Installer did not place the bundled Qt license: " + name)
-
-        runtime_env = dict(
-            env,
-            ASTRA_DESKTOP_EVENTS="1",
-            ASTRA_IGNORE_DESKTOP_SETTINGS="1",
-            LLM_ENABLED="false",
-            VPN_ENABLED="false",
-            TTS_ENABLED="false",
-            PYTHONUTF8="1",
-            PYTHONIOENCODING="utf-8",
-        )
-        launch = run(
-            [str(runtime), "--text"],
-            env=runtime_env,
-            timeout=60,
-            cwd=version_root,
-            input_data="Астра, сколько времени\nАстра, начни новый диалог\nда\nАстра, стоп\n",
-        )
-        if (
-            launch.returncode != 0
-            or "Сейчас" not in launch.stdout
-            or not any(event and event.kind == "conversation_reset" for line in launch.stdout.splitlines() if (event := parse_event_record(line)))
-            or "Начала новый диалог" not in launch.stdout
-            or "Traceback" in launch.stderr
-        ):
-            raise RuntimeError(
-                "Installed runtime smoke failed: "
-                f"returncode={launch.returncode}, stdout={launch.stdout[-1000:]!r}, "
-                f"stderr={launch.stderr[-1000:]!r}"
-            )
-        app_log = user_data / "logs" / "app.log"
-        if not app_log.is_file():
-            raise RuntimeError("Runtime did not place logs in per-user LocalAppData")
-        if (install_root / "logs").exists():
-            raise RuntimeError("Runtime created logs inside the install directory")
         uninstaller = install_root / "unins000.exe"
         if not uninstaller.is_file():
             raise RuntimeError("Inno Setup uninstaller is missing")
+        shortcut_path = None
         try:
+            from src.version import PRODUCT_VERSION
+            version_root = install_root / PRODUCT_VERSION
+            runtime = version_root / "runtime" / "AstraRuntime" / "AstraRuntime.exe"
+            app = version_root / "Astra.exe"
+            launcher = install_root / "AstraLaunch.exe"
+            if not launcher.is_file() or (install_root / "current").read_text(encoding="utf-8").strip() != PRODUCT_VERSION:
+                raise RuntimeError("Installer did not initialize the update launcher")
+            if check_shortcut:
+                shortcut_path = start_menu_shortcut(launcher)
+            if not app.is_file() or not runtime.is_file():
+                raise RuntimeError("Installer did not place the desktop/runtime executables")
+            edge_tts = runtime.parent / "edge-tts.exe"
+            edge_playback = runtime.parent / "edge-playback.exe"
+            if not edge_tts.is_file() or not edge_playback.is_file():
+                raise RuntimeError("Installer did not place the portable Edge TTS helpers")
+            helper_env = dict(env, PATH=str(runtime.parent) + os.pathsep + os.environ.get("PATH", ""))
+            tts_version = run([str(edge_tts), "--version"], helper_env, timeout=20)
+            playback_help = run([str(edge_playback), "--help"], helper_env, timeout=20)
+            manifest = json.loads((version_root / "build_manifest.json").read_text(encoding="utf-8"))
+            expected_version = "edge-tts " + manifest["bundled_dependencies"]["edge-tts"]
+            if tts_version.returncode != 0 or tts_version.stdout.strip() != expected_version:
+                raise RuntimeError("Installed Edge TTS helper failed its local version check")
+            if playback_help.returncode != 0 or "Speak text" not in playback_help.stdout + playback_help.stderr:
+                raise RuntimeError("Installed Edge playback helper failed its local help check")
+            if not (version_root / "third_party_licenses" / "edge-tts-LICENSE.txt").is_file():
+                raise RuntimeError("Installer did not place the bundled Edge TTS license")
+            for name in ("Qt-LGPL-3.0-only.txt", "Qt-GPL-3.0-only.txt"):
+                if not (version_root / "third_party_licenses" / name).is_file():
+                    raise RuntimeError("Installer did not place the bundled Qt license: " + name)
+
+            runtime_env = dict(
+                env,
+                ASTRA_DESKTOP_EVENTS="1",
+                ASTRA_IGNORE_DESKTOP_SETTINGS="1",
+                LLM_ENABLED="false",
+                VPN_ENABLED="false",
+                TTS_ENABLED="false",
+                PYTHONUTF8="1",
+                PYTHONIOENCODING="utf-8",
+            )
+            launch = run(
+                [str(runtime), "--text"],
+                env=runtime_env,
+                timeout=60,
+                cwd=version_root,
+                input_data="Астра, сколько времени\nАстра, начни новый диалог\nда\nАстра, стоп\n",
+            )
+            if (
+                launch.returncode != 0
+                or "Сейчас" not in launch.stdout
+                or not any(event and event.kind == "conversation_reset" for line in launch.stdout.splitlines() if (event := parse_event_record(line)))
+                or "Начала новый диалог" not in launch.stdout
+                or "Traceback" in launch.stderr
+            ):
+                raise RuntimeError(
+                    "Installed runtime smoke failed: "
+                    f"returncode={launch.returncode}, stdout={launch.stdout[-1000:]!r}, "
+                    f"stderr={launch.stderr[-1000:]!r}"
+                )
+            app_log = user_data / "logs" / "app.log"
+            if not app_log.is_file():
+                raise RuntimeError("Runtime did not place logs in per-user LocalAppData")
+            if (install_root / "logs").exists():
+                raise RuntimeError("Runtime created logs inside the install directory")
             if check_update is not None:
                 check_update(install_root, env)
         finally:
@@ -153,6 +176,10 @@ def validate(installer: Path, check_update=None) -> None:
             )
         if uninstall.returncode != 0:
             raise RuntimeError(f"Uninstaller failed ({uninstall.returncode}): {uninstall.stderr}")
+        if shortcut_path is not None and shortcut_path.exists():
+            raise RuntimeError("Uninstall left the Start menu shortcut")
+        if shortcut_path is not None:
+            print("START_MENU_SHORTCUT_PASS: targets the launcher and is removed on uninstall")
         if app.exists() or runtime.exists():
             raise RuntimeError("Uninstall left application binaries in its install directory")
         if sentinel.read_text(encoding="utf-8") != "keep this user data":

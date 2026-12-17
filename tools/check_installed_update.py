@@ -11,6 +11,7 @@ import threading
 import zipfile
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from portable_update import probe
 from validate_installer import run, validate
 
 
@@ -51,7 +52,8 @@ def main():
                     sign(rejected)
                     assert run(args, env).returncode == 1, "Broken update must fail"
                     assert (root / "current").read_text().strip() == working
-                    print("INSTALLED_UPDATE_PASS: downloaded signed package, activated it, preserved it after launch failure")
+                    assert probe(root / working / "Astra.exe"), "Preserved release did not restart after rollback"
+                    print("INSTALLED_UPDATE_PASS: downloaded signed package, activated it, restarted it after launch failure")
                 finally:
                     server.shutdown()
 

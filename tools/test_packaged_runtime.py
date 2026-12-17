@@ -1,5 +1,6 @@
 """Offline text regression against the actual frozen runtime executable."""
 from pathlib import Path
+import json
 import os
 import subprocess
 import sys
@@ -24,7 +25,9 @@ def main():
     helper_env = dict(os.environ, PATH=str(runtime.parent) + os.pathsep + os.environ.get("PATH", ""))
     tts_version = subprocess.run([str(edge_tts), "--version"], env=helper_env, capture_output=True, text=True, timeout=20)
     playback_help = subprocess.run([str(edge_playback), "--help"], env=helper_env, capture_output=True, text=True, timeout=20)
-    assert tts_version.returncode == 0 and tts_version.stdout.strip().startswith("edge-tts 7.3."), "Packaged Edge TTS helper failed"
+    manifest = json.loads((root / "build_manifest.json").read_text(encoding="utf-8"))
+    expected_version = "edge-tts " + manifest["bundled_dependencies"]["edge-tts"]
+    assert tts_version.returncode == 0 and (tts_version.stdout.strip() == expected_version), "Packaged Edge TTS helper failed"
     assert playback_help.returncode == 0 and "Speak text" in (playback_help.stdout + playback_help.stderr), "Packaged Edge playback helper failed"
     assert (root / "third_party_licenses" / "edge-tts-LICENSE.txt").is_file(), "Bundled Edge TTS license missing"
     assert (root / "third_party_licenses" / "Qt-LGPL-3.0-only.txt").is_file(), "Bundled Qt LGPL license missing"
